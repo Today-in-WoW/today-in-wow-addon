@@ -342,32 +342,30 @@ local function itemName(id)
 	return nil
 end
 
-local function spellLabel(id) return spellName(id) or ("spell " .. tostring(id)) end
 local function itemLabel(id) return itemName(id) or ("item " .. tostring(id)) end
-
--- The view model carries no `to`; the route entry in the Store has it (index is 1-based into it).
-local function routeEntry(vm, index)
-	local rec = ns.Goals.Store.get(vm.goalId)
-	return rec and rec.goal.route and rec.goal.route[index]
-end
 
 local function levelingHeader(vm)
 	local rec = ns.Goals.Store.get(vm.goalId)
 	return { name = rec and rec.goal.name or vm.goalId, skill = vm.skill, target = vm.target }
 end
 
--- The entry's line: a label replaces the generated text.
+-- The entry's line, generated from the client's names, and the author's label beside it
+-- (a trainer: "Learn Journeyman Tailoring  Sellandus (Stormwind)"):
 --   rank  → "Learn Journeyman Tailoring"   craft → "Linen Belt to 40"   learn → "Learn Silk Hood"
-local function entryText(vm, e)
-	if type(e.label) == "string" and e.label ~= "" then return e.label end
+-- Returns text, label. When the generated name is not available (no rank name, an
+-- uncached spell) a non-empty label becomes the text, and there is no second label.
+local function entryText(e)
+	local label = (type(e.label) == "string" and e.label ~= "") and e.label or nil
+	local name = spellName(e.spell)
 	if e.type == "rank" then
 		local rank = spellRank(e.spell)
-		return "Learn " .. (rank and (rank .. " ") or "") .. spellLabel(e.spell)
-	elseif e.type == "learn" then
-		return "Learn " .. spellLabel(e.spell)
+		if label and not (name and rank) then return label, nil end
+		return "Learn " .. (rank and (rank .. " ") or "") .. (name or ("spell " .. tostring(e.spell))), label
 	end
-	local to = (routeEntry(vm, e.index) or {}).to
-	return spellLabel(e.spell) .. (to and (" to " .. tostring(to)) or "")
+	if label and not name then return label, nil end
+	name = name or ("spell " .. tostring(e.spell))
+	if e.type == "learn" then return "Learn " .. name, label end
+	return name .. (e.to and (" to " .. tostring(e.to)) or ""), label
 end
 
 -- The craft count is an estimate, so it always says "about".
@@ -396,7 +394,8 @@ function Presenter.levelingPinned(vm)
 	if vm.complete then return out end
 	for _, e in ipairs(vm.entries) do
 		if e.index == vm.current then
-			out.current = { text = entryText(vm, e), crafts = craftsText(e),
+			local text, label = entryText(e)
+			out.current = { text = text, label = label, crafts = craftsText(e),
 			                missingText = missingText("missing: ", e.missing),
 			                needsLevel = e.needsLevel, levelText = levelText(e) }
 			break
@@ -417,8 +416,9 @@ function Presenter.levelingDetail(vm)
 			need = m.need, vendor = m.vendor == true, covered = m.have >= m.need }
 	end
 	for _, e in ipairs(vm.entries) do
+		local text, label = entryText(e)
 		out.entries[#out.entries + 1] = { index = e.index, mark = MARK[e.state] or " ",
-			text = entryText(vm, e), note = e.note,
+			text = text, label = label, note = e.note,
 			crafts = e.state == "current" and craftsText(e) or nil,
 			missingText = missingText("missing in bags: ", e.missing),
 			needsLevel = e.needsLevel, levelText = levelText(e) }

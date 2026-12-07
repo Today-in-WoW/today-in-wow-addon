@@ -192,6 +192,7 @@ local function planView(goal, plan, char, complete)
 			index = planned.index, type = routeEntry.type, spell = routeEntry.spell,
 			state = planned.state, crafts = planned.crafts, needsLevel = planned.needsLevel,
 			note = routeEntry.note, label = routeEntry.label, item = routeEntry.item,
+			to = routeEntry.to, cap = routeEntry.cap,   -- craft: skill it runs to; rank: skill cap it trains
 		}
 		if planned.index == plan.current then entry.missing = plan.missing end
 		entries[#entries + 1] = entry

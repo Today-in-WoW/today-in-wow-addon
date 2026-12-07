@@ -1261,12 +1261,57 @@ describe("leveling goal display", function()
 			assert.equal("needs level 10", c.levelText)
 		end)
 
-		it("a label replaces the generated text", function()
+		it("a label shows beside the generated text, it does not replace it", function()
 			local ns, mock, game = lvHarness()
 			game.rank, game.max = 75, 150
 			start(ns, mock)
 			assert.equal(6, vmOf(ns).current)
-			assert.equal("Qia, Winterspring", pinned(ns).current.text)
+			local c = pinned(ns).current
+			assert.equal("Learn Silk Hood", c.text)
+			assert.equal("Qia, Winterspring", c.label)
+		end)
+
+		it("a rank entry keeps its generated text and shows the trainer label beside it", function()
+			local ns, mock, game = lvHarness()
+			game.rank, game.max = 75, 75
+			local goal = levelingGoal()
+			goal.route[4].label = "Sellandus (Stormwind)"
+			start(ns, mock, goal)
+			local c = pinned(ns).current
+			assert.equal("Learn Journeyman Tailoring", c.text)
+			assert.equal("Sellandus (Stormwind)", c.label)
+		end)
+
+		it("a craft entry reads <recipe> to <to> from the vm, with its label beside it", function()
+			local ns, mock = lvHarness()
+			local goal = levelingGoal()
+			goal.route[2].label = "Buy cloth first"
+			start(ns, mock, goal)
+			local c = pinned(ns).current
+			assert.equal("Linen Belt to 40", c.text)
+			assert.equal("Buy cloth first", c.label)
+		end)
+
+		it("with no generated name the label is the main text and there is no second label", function()
+			local ns, mock, game = lvHarness()
+			game.rank, game.max = 75, 75
+			_G.C_Spell.GetSpellSubtext = function() return "" end      -- rank name not cached
+			local goal = levelingGoal()
+			goal.route[4].label = "Sellandus (Stormwind)"
+			start(ns, mock, goal)
+			local c = pinned(ns).current
+			assert.equal("Sellandus (Stormwind)", c.text)
+			assert.is_nil(c.label)
+		end)
+
+		it("an uncached spell with a label shows the label as the main text", function()
+			local ns, mock, game = lvHarness()
+			game.rank, game.max = 75, 150
+			_G.C_Spell.GetSpellName = function() return nil end
+			start(ns, mock)
+			local c = pinned(ns).current
+			assert.equal("Qia, Winterspring", c.text)
+			assert.is_nil(c.label)
 		end)
 
 		it("a learn entry without a label reads Learn <recipe>", function()
@@ -1275,7 +1320,9 @@ describe("leveling goal display", function()
 			local goal = levelingGoal()
 			goal.route[6].label = nil
 			start(ns, mock, goal)
-			assert.equal("Learn Silk Hood", pinned(ns).current.text)
+			local c = pinned(ns).current
+			assert.equal("Learn Silk Hood", c.text)
+			assert.is_nil(c.label)
 		end)
 
 		it("complete_goal_pins_header_only", function()
@@ -1334,7 +1381,9 @@ describe("leveling goal display", function()
 			-- entry 5 is Horde only and absent
 			assert.same({ "x", ">", " ", " ", " " }, marks)
 			assert.same({ "Learn Apprentice Tailoring", "Linen Belt to 40", "Linen Cloak to 75",
-				"Learn Journeyman Tailoring", "Qia, Winterspring" }, texts)
+				"Learn Journeyman Tailoring", "Learn Silk Hood" }, texts)
+			assert.equal("Qia, Winterspring", d.entries[5].label)
+			assert.is_nil(d.entries[1].label)
 			assert.same({ name = "Tailoring 1-150", skill = 20, target = 150 }, d.header)
 		end)
 

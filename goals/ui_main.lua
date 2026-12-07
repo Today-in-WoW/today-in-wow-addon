@@ -1008,7 +1008,8 @@ local function levelingRowSpecs(lv)
 		if e.missingText then sub[#sub + 1] = "|cffffbd42" .. e.missingText .. "|r" end
 		if e.note and e.note ~= "" then sub[#sub + 1] = "note: " .. e.note end
 		specs[#specs + 1] = {
-			mark = "[" .. e.mark .. "]", text = e.text,
+			mark = "[" .. e.mark .. "]",
+			text = e.text .. (e.label and ("  |cff8c8c93" .. e.label .. "|r") or ""),   -- the trainer, beside the text
 			right = #right > 0 and table.concat(right, "  ") or nil,
 			sub = #sub > 0 and table.concat(sub, "\n") or nil,
 			color = e.mark == "x" and GREY or (e.mark == ">" and WHITE or { 0.62, 0.62, 0.64 }),

@@ -638,6 +638,7 @@ local function configLeveling(lv, y, contentW, goalId, unsupported)
 	if not cur then return 0 end
 
 	local label = cur.text
+	if cur.label then label = label .. "  |cff8c8c93" .. cur.label .. "|r" end   -- the trainer, beside the text
 	if cur.crafts then label = label .. "  |cff9d9d9d" .. cur.crafts .. "|r" end
 	if cur.levelText then label = label .. "  |cffff8080" .. cur.levelText .. "|r" end
 	local fr = acquireLine()
