@@ -66,7 +66,12 @@ local function harness()
 	}
 	_G.ProfessionsFrame = { IsShown = function() return game.windowShown end }
 	_G.SpellStopCasting = function() game.stops = game.stops + 1 end
-	_G.UnitCastingInfo = function() return game.casting and "Linen Belt" or nil end
+	-- UnitCastingInfo returns name, displayName, textureID, startTimeMs, endTimeMs, isTradeskill, ...
+	-- (UnitDocumentation, fdid 4637296). game.casting = true is a tradeskill cast, "other" is not.
+	_G.UnitCastingInfo = function()
+		if not game.casting then return nil end
+		return "Linen Belt", "Linen Belt", 0, 0, 0, game.casting ~= "other"
+	end
 	local ns = {}
 	ns.charKey = function() return ME end
 	ns.char = {}
@@ -481,6 +486,15 @@ describe("Craft button stop rule (criterion 17b)", function()
 		assert.truthy(Craft.tooltip({ state = "disabled", why = "crafting", spell = 2387 })[1]:find("Crafting", 1, true))
 	end)
 
+	it("a cast that is not a tradeskill cast is not a craft of ours", function()
+		local ns, _, game = running()
+		local Craft = ns.Goals.LevelingCraft
+		game.remaining, game.casting = 0, "other"   -- the player is casting something else
+		assert.equal("craft", Craft.state(view(ns)))
+		game.casting = true
+		assert.equal("disabled", Craft.state(view(ns)))
+	end)
+
 	it("ends the run when the profession window closes or combat starts", function()
 		for _, event in ipairs({ "TRADE_SKILL_CLOSE", "PLAYER_REGEN_DISABLED" }) do
 			local ns, mock, game = running()
@@ -790,6 +804,19 @@ describe("Craft button frame (criterion 17d)", function()
 		local scans = 0
 		local real = _G.C_SpellBook.GetSpellBookItemInfo
 		_G.C_SpellBook.GetSpellBookItemInfo = function(...) scans = scans + 1; return real(...) end
+		Craft.setTargets("tracker", clip, { { row = line, goalId = "tiw:level" } })
+		Craft.update(); Craft.update(); Craft.update()
+		assert.equal(1, scans)
+		mock.fireEvent("SPELLS_CHANGED")
+		Craft.update()
+		assert.equal(2, scans)
+	end)
+
+	it("scans the spellbook once for a profession it cannot find, until the spellbook changes", function()
+		local ns, mock, _, _, clip, line = setup()
+		local Craft = ns.Goals.LevelingCraft
+		local scans = 0
+		_G.C_SpellBook.GetSpellBookItemInfo = function() scans = scans + 1; return nil end
 		Craft.setTargets("tracker", clip, { { row = line, goalId = "tiw:level" } })
 		Craft.update(); Craft.update(); Craft.update()
 		assert.equal(1, scans)

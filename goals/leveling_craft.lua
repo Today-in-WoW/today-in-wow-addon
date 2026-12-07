@@ -170,23 +170,28 @@ local function scanProfessionSpell(profession)
 end
 
 -- The scan walks the spellbook; the answer only changes with the spellbook, so it is kept per
--- profession until SPELLS_CHANGED.
+-- profession until SPELLS_CHANGED. A miss is kept too (as false): a character without the
+-- profession would otherwise walk the spellbook on every update.
 local function professionSpell(profession)
 	local spell = spellCache[profession]
 	if spell == nil then
-		spell = scanProfessionSpell(profession)
-		spellCache[profession] = spell or nil
+		spell = scanProfessionSpell(profession) or false
+		spellCache[profession] = spell
 	end
-	return spell
+	return spell or nil
 end
 
 -- True while a press of ours for this goal is crafting: the run is inside its time bound and the
--- game has casts queued or a cast going.
+-- game has casts queued or a tradeskill cast going. UnitCastingInfo returns name, displayName,
+-- textureID, startTimeMs, endTimeMs, isTradeskill, ... (UnitDocumentation, fdid 4637296): another
+-- cast, a mount or a hearthstone, is not a craft.
 local function crafting(vm)
 	if not run or run.goalId ~= vm.goalId or GetTime() > run.expires then return false end
 	local remaining = C_TradeSkillUI and C_TradeSkillUI.GetRemainingRecasts and C_TradeSkillUI.GetRemainingRecasts()
 	if remaining and remaining > 0 then return true end
-	return UnitCastingInfo ~= nil and UnitCastingInfo("player") ~= nil
+	if UnitCastingInfo == nil then return false end
+	local name, _, _, _, _, isTradeskill = UnitCastingInfo("player")
+	return name ~= nil and isTradeskill == true
 end
 
 local function canStartCraft()
