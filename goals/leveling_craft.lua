@@ -27,7 +27,8 @@ ns.Goals = ns.Goals or {}
 --       ADDON_ACTION_FORBIDDEN / ADDON_ACTION_BLOCKED event for it turns the button into `open` only.
 --   Stop: SpellStopCasting() is what Esc runs for a craft (the game menu's Esc handler for casting, fdid 8124350).
 --   Remaining casts: C_TradeSkillUI.GetRemainingRecasts() (same doc); events TRADE_SKILL_SHOW,
---       TRADE_SKILL_CLOSE, TRADE_SKILL_LIST_UPDATE, NEW_RECIPE_LEARNED, UPDATE_TRADESKILL_CAST_STOPPED.
+--       TRADE_SKILL_CLOSE, TRADE_SKILL_LIST_UPDATE, NEW_RECIPE_LEARNED. (UPDATE_TRADESKILL_CAST_STOPPED is not
+--       used: a run does not end on it, see the run note below.)
 --   Window open: ProfessionsFrame:IsShown() and C_TradeSkillUI.GetBaseProfessionInfo() /
 --       GetChildProfessionInfo() (professionID, parentProfessionID; Professions.GetEffectiveSkillLineID,
 --       fdid 4484343).
@@ -37,8 +38,8 @@ ns.Goals = ns.Goals or {}
 --       type "spell". The spell id comes from the spellbook slots after GetProfessionInfo's spellOffset
 --       (C_SpellBook.GetSpellBookItemInfo, fdid 4637245), the one C_TradeSkillUI.CanTradeSkillShowCraftingUI
 --       accepts (the same pair the book calls).
---   Known recipes: TradeSkillRecipeInfo.learned (fdid 4637269) for each id of GetAllRecipeIDs, else
---       GetFilteredRecipeIDs (the client's own list call, used in fdid 4484343).
+--   Known recipes: C_TradeSkillUI.GetRecipeInfo(spell).learned (TradeSkillRecipeInfo, fdid 4637269), asked
+--       only for the `learn` spells of active leveling routes of the open profession.
 --
 -- Combat (criterion 17d). A protected button cannot be shown, hidden, moved or given an attribute
 -- from addon code in combat, and a frame anchored to it cannot be moved either. So:
@@ -59,8 +60,16 @@ LevelingCraft.BUTTON_W = 46
 local BUTTON_H = 16
 local TICK = 0.1
 
-local run                   -- { goalId, index } while a press of ours may still be crafting
+local run                   -- { goalId, index, expires } while a press of ours may still be crafting
 local craftRefused = false  -- the game refused the call: the button only opens the window
+local spellCache = {}       -- skill line -> the spell that opens its window (cleared on SPELLS_CHANGED)
+
+-- A run ends on: the plan says its entry is done, the window closes, combat starts, or this time
+-- bound. It does NOT end when the game's cast queue looks empty: that reading can be 0 between two
+-- queued casts, and a cleared run never stops the repeat (the cost is materials). A run left over
+-- costs one SpellStopCasting.
+LevelingCraft.SECONDS_PER_CRAFT = 10
+LevelingCraft.RUN_SLACK = 30
 
 -- ---------------------------------------------------------------------------
 -- Pure rules
@@ -130,7 +139,7 @@ end
 
 -- The spell that opens a profession's window: the spellbook slot after `spellOffset` that the
 -- client says can show the crafting UI, else the first spell of the profession.
-local function professionSpell(profession)
+local function scanProfessionSpell(profession)
 	if not (GetProfessions and GetProfessionInfo and C_SpellBook and C_SpellBook.GetSpellBookItemInfo) then
 		return nil
 	end
@@ -160,13 +169,34 @@ local function professionSpell(profession)
 	return nil
 end
 
+-- The scan walks the spellbook; the answer only changes with the spellbook, so it is kept per
+-- profession until SPELLS_CHANGED.
+local function professionSpell(profession)
+	local spell = spellCache[profession]
+	if spell == nil then
+		spell = scanProfessionSpell(profession)
+		spellCache[profession] = spell or nil
+	end
+	return spell
+end
+
+-- True while a press of ours for this goal is crafting: the run is inside its time bound and the
+-- game has casts queued or a cast going.
+local function crafting(vm)
+	if not run or run.goalId ~= vm.goalId or GetTime() > run.expires then return false end
+	local remaining = C_TradeSkillUI and C_TradeSkillUI.GetRemainingRecasts and C_TradeSkillUI.GetRemainingRecasts()
+	if remaining and remaining > 0 then return true end
+	return UnitCastingInfo ~= nil and UnitCastingInfo("player") ~= nil
+end
+
 local function canStartCraft()
 	return not craftRefused and C_TradeSkillUI ~= nil and C_TradeSkillUI.CraftRecipe ~= nil
 end
 
 -- What the button is and does for a view model; nil when there is no button.
---   "disabled"  no materials for one craft (why = "materials"), or the window is closed and the
---               profession spell is unknown (why = "spell")
+--   "disabled"  a press of ours is still crafting (why = "crafting": a second press would issue the
+--               craft again; Esc stops it), no materials for one craft (why = "materials"), or the
+--               window is closed and the profession spell is unknown (why = "spell")
 --   "craft"     the window shows the profession and the bags hold one craft: a press crafts
 --   "open"      anything else: a press opens the window (or, when the client does not let an
 --               addon start a craft, it is all the button does)
@@ -174,7 +204,9 @@ function LevelingCraft.info(vm)
 	local entry = craftEntry(vm)
 	if not entry then return nil end
 	local info = { entry = entry, spell = entry.spell, count = LevelingCraft.count(vm) }
-	if info.count < 1 then
+	if crafting(vm) then
+		info.state, info.why = "disabled", "crafting"
+	elseif info.count < 1 then
 		info.state, info.why = "disabled", "materials"
 	elseif canStartCraft() and windowOpen(vm.profession) then
 		info.state = "craft"
@@ -207,6 +239,8 @@ function LevelingCraft.tooltip(info)
 		return { "Open the profession window", "The game does not let an addon start a craft here." }
 	elseif info.why == "spell" then
 		return { "Cannot find the profession spell to open its window." }
+	elseif info.why == "crafting" then
+		return { "Crafting " .. name .. ".", "Press Esc to stop." }
 	end
 	return { "Not enough materials in the bags for one craft of " .. name .. "." }
 end
@@ -222,13 +256,22 @@ function LevelingCraft.press(vm)
 	if not info or info.state ~= "craft" then return false end
 	local ok, err = pcall(C_TradeSkillUI.CraftRecipe, info.spell, info.count)
 	if not ok then
-		craftRefused = true
-		print("|cff66ccff[TiW]|r The game did not let the addon start the craft (" .. tostring(err)
-			.. "). The Craft button now only opens the profession window.")
+		LevelingCraft.refuse(err)
 		return false
 	end
-	run = { goalId = vm.goalId, index = info.entry.index }
+	run = { goalId = vm.goalId, index = info.entry.index,
+	        expires = GetTime() + info.count * LevelingCraft.SECONDS_PER_CRAFT + LevelingCraft.RUN_SLACK }
 	return true
+end
+
+-- The game did not let the addon start a craft (the call raised, or the client reported a blocked
+-- action): the button only opens the window from now on, and the run ends. Says so once.
+function LevelingCraft.refuse(reason)
+	run = nil
+	if craftRefused then return end
+	craftRefused = true
+	print("|cff66ccff[TiW]|r The game did not let the addon start the craft (" .. tostring(reason)
+		.. "). The Craft button now only opens the profession window.")
 end
 
 -- What Esc does to a craft in the client's own UI.
@@ -239,6 +282,7 @@ end
 -- The stop rule. It reads the plan: the run's entry is done (or the plan moved on, or the goal is
 -- complete) -> stop the repeat, once. A view the plan could not make leaves the run alone.
 function LevelingCraft.onSkillOrBags(vm)
+	if run and GetTime() > run.expires then run = nil end
 	if not run or not vm or vm.error or vm.goalId ~= run.goalId then return false end
 	local finished = vm.complete or vm.current ~= run.index
 	if not finished then
@@ -261,22 +305,40 @@ end
 -- Known recipes (spec section 6 fallback): the profession window's list, in the character's record
 -- ---------------------------------------------------------------------------
 
--- Record the recipes the open profession window lists as learned. Returns true when the record
--- gained one (the plan is then marked dirty by LevelingReader.recordKnown).
+-- The `learn` spells of the installed, active leveling routes of one profession.
+local function wantedSpells(profession)
+	local wanted, list = {}, {}
+	for _, rec in ipairs(ns.Goals.Store.list()) do
+		local goal = rec.goal
+		if rec.state.active and goal.kind == "leveling" and goal.profession == profession then
+			for _, entry in ipairs(goal.route or {}) do
+				local spell = entry.type == "learn" and tonumber(entry.spell)
+				if spell and not wanted[spell] then
+					wanted[spell] = true
+					list[#list + 1] = spell
+				end
+			end
+		end
+	end
+	return list
+end
+
+-- Record which of the routes' `learn` recipes the open profession window lists as learned
+-- (TradeSkillRecipeInfo.learned, fdid 4637269). Only those spells are asked: nothing is read for a
+-- profession with no active leveling goal. Returns true when the record gained one (the plan is
+-- then marked dirty by LevelingReader.recordKnown).
 function LevelingCraft.recordKnown()
 	local api = C_TradeSkillUI
 	if not (api and api.GetBaseProfessionInfo and api.GetRecipeInfo) then return false end
-	local list
-	if api.GetAllRecipeIDs then list = api.GetAllRecipeIDs()
-	elseif api.GetFilteredRecipeIDs then list = api.GetFilteredRecipeIDs() end
-	if type(list) ~= "table" then return false end
 	local base = api.GetBaseProfessionInfo()
 	local line = base and base.professionID
 	if not line or line == 0 then return false end
+	local wanted = wantedSpells(line)
+	if #wanted == 0 then return false end
 	local learned = {}
-	for _, id in ipairs(list) do
-		local info = api.GetRecipeInfo(id)
-		if info and info.learned then learned[#learned + 1] = info.recipeID or id end
+	for _, spell in ipairs(wanted) do
+		local info = api.GetRecipeInfo(spell)
+		if info and info.learned then learned[#learned + 1] = spell end
 	end
 	return ns.Goals.LevelingReader.recordKnown(line, learned)
 end
@@ -312,6 +374,11 @@ end
 local function onPostClick(self)
 	local info = self.pressInfo
 	self.pressInfo = nil
+	-- The secure action exists for one click only.
+	if not InCombatLockdown() then
+		self:SetAttribute("type", nil)
+		self:SetAttribute("spell", nil)
+	end
 	if info and info.state == "craft" then
 		LevelingCraft.press(ns.Goals.Engine.levelingView(self.goalId))
 	end
@@ -452,13 +519,15 @@ local function scheduleRecord()
 	recordPending = true
 	C_Timer.After(LevelingCraft.RECORD_DELAY, function()
 		recordPending = false
-		LevelingCraft.recordKnown()
+		-- An API error here must not pop a Lua error at the player; it goes to the /tiw log.
+		local ok, err = pcall(LevelingCraft.recordKnown)
+		if not ok and ns.dbg then ns.dbg("leveling_craft recordKnown failed: " .. tostring(err)) end
 	end)
 end
 
 local EVENTS = {
 	"TRADE_SKILL_SHOW", "TRADE_SKILL_CLOSE", "TRADE_SKILL_LIST_UPDATE", "NEW_RECIPE_LEARNED",
-	"UPDATE_TRADESKILL_CAST_STOPPED", "PLAYER_REGEN_DISABLED", "ADDON_ACTION_FORBIDDEN", "ADDON_ACTION_BLOCKED",
+	"SPELLS_CHANGED", "PLAYER_REGEN_DISABLED", "ADDON_ACTION_FORBIDDEN", "ADDON_ACTION_BLOCKED",
 }
 
 local function onEvent(_, event, arg1, arg2)
@@ -466,10 +535,8 @@ local function onEvent(_, event, arg1, arg2)
 		scheduleRecord()
 	elseif event == "TRADE_SKILL_CLOSE" then
 		run = nil
-	elseif event == "UPDATE_TRADESKILL_CAST_STOPPED" then
-		-- The run is over when the game has no cast queued (or cannot say).
-		local remaining = C_TradeSkillUI and C_TradeSkillUI.GetRemainingRecasts and C_TradeSkillUI.GetRemainingRecasts()
-		if not remaining or remaining <= 0 then run = nil end
+	elseif event == "SPELLS_CHANGED" then
+		spellCache = {}
 	elseif event == "PLAYER_REGEN_DISABLED" then
 		run = nil
 		-- Hide the protected buttons before the lockdown; if it has begun, leave them as they are.
@@ -482,7 +549,7 @@ local function onEvent(_, event, arg1, arg2)
 		end
 	elseif event == "ADDON_ACTION_FORBIDDEN" or event == "ADDON_ACTION_BLOCKED" then
 		if arg1 == addonName and type(arg2) == "string" and arg2:find("CraftRecipe", 1, true) then
-			craftRefused = true
+			LevelingCraft.refuse(arg2)
 		end
 	end
 end

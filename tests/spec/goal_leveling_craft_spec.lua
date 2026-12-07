@@ -24,7 +24,7 @@ local function harness()
 	local game = {
 		rank = 20, max = 75, level = 60, faction = "Alliance", known = { [2387] = true },
 		windowShown = false, windowProfession = TAILORING,
-		crafts = {}, stops = 0, remaining = 0, recipes = {},
+		crafts = {}, stops = 0, remaining = 0, recipes = {}, casting = false, recipeCalls = {},
 	}
 	_G.UnitName = function() return "Main" end
 	_G.GetRealmName = function() return "Realm" end
@@ -59,12 +59,14 @@ local function harness()
 			return ids
 		end,
 		GetRecipeInfo = function(id)
+			game.recipeCalls[#game.recipeCalls + 1] = id
 			local r = game.recipes[id]
 			return r and { recipeID = id, learned = r.learned } or nil
 		end,
 	}
 	_G.ProfessionsFrame = { IsShown = function() return game.windowShown end }
 	_G.SpellStopCasting = function() game.stops = game.stops + 1 end
+	_G.UnitCastingInfo = function() return game.casting and "Linen Belt" or nil end
 	local ns = {}
 	ns.charKey = function() return ME end
 	ns.char = {}
@@ -318,9 +320,15 @@ describe("Craft button press (criterion 17b)", function()
 		game.windowShown = true
 		start(ns, mock, craftGoal())
 		assert.equal("craft", ns.Goals.LevelingCraft.state(view(ns)))
+		local printed = {}
+		local realPrint = _G.print
+		_G.print = function(...) printed[#printed + 1] = table.concat({ ... }, " ") end
 		mock.fireEvent("ADDON_ACTION_FORBIDDEN", "OtherAddon", "C_TradeSkillUI.CraftRecipe()")
 		assert.equal("craft", ns.Goals.LevelingCraft.state(view(ns)))   -- not ours
+		assert.equal(0, #printed)
 		mock.fireEvent("ADDON_ACTION_FORBIDDEN", "TiW", "C_TradeSkillUI.CraftRecipe()")
+		_G.print = realPrint
+		assert.equal(1, #printed)
 		assert.equal("open", ns.Goals.LevelingCraft.state(view(ns)))
 	end)
 end)
@@ -399,24 +407,78 @@ describe("Craft button stop rule (criterion 17b)", function()
 		assert.equal(1, game.stops)
 	end)
 
-	it("keeps the run while the game still has casts queued", function()
+	it("does not end the run when the game's cast queue reads 0 or nothing mid-run (17b)", function()
+		for _, reading in ipairs({ 0, false }) do
+			local ns, mock, game = running()
+			_G.C_TradeSkillUI.GetRemainingRecasts = function() return reading or nil end
+			mock.fireEvent("UPDATE_TRADESKILL_CAST_STOPPED", false)
+			game.rank = 40
+			mock.fireEvent("SKILL_LINES_CHANGED"); settle(ns, mock)
+			ns.Goals.LevelingCraft.onPass()
+			assert.equal(1, game.stops, tostring(reading))
+		end
 		local ns, mock, game = running()
-		game.remaining = 3
-		mock.fireEvent("UPDATE_TRADESKILL_CAST_STOPPED", false)
+		_G.C_TradeSkillUI.GetRemainingRecasts = nil          -- the client has no such call
 		game.rank = 40
 		mock.fireEvent("SKILL_LINES_CHANGED"); settle(ns, mock)
 		ns.Goals.LevelingCraft.onPass()
 		assert.equal(1, game.stops)
 	end)
 
-	it("ends the run when the game's cast queue is empty, so a later skill-up stops nothing", function()
+	it("ends the run at its time bound, without a stop", function()
 		local ns, mock, game = running()
-		game.remaining = 0
-		mock.fireEvent("UPDATE_TRADESKILL_CAST_STOPPED", false)
+		local Craft = ns.Goals.LevelingCraft
+		mock.advance(20 * Craft.SECONDS_PER_CRAFT + Craft.RUN_SLACK + 1)
+		game.rank = 40
+		mock.fireEvent("SKILL_LINES_CHANGED"); settle(ns, mock)
+		Craft.onPass()
+		assert.equal(0, game.stops)
+	end)
+
+	it("keeps the run inside its time bound", function()
+		local ns, mock, game = running()
+		local Craft = ns.Goals.LevelingCraft
+		mock.advance(20 * Craft.SECONDS_PER_CRAFT)
+		game.rank = 40
+		mock.fireEvent("SKILL_LINES_CHANGED"); settle(ns, mock)
+		Craft.onPass()
+		assert.equal(1, game.stops)
+	end)
+
+	it("a refused craft ends the run and says so once", function()
+		local ns, mock, game = running()
+		local printed = {}
+		local realPrint = _G.print
+		_G.print = function(...) printed[#printed + 1] = table.concat({ ... }, " ") end
+		mock.fireEvent("ADDON_ACTION_FORBIDDEN", "TiW", "C_TradeSkillUI.CraftRecipe()")
+		mock.fireEvent("ADDON_ACTION_BLOCKED", "TiW", "C_TradeSkillUI.CraftRecipe()")
+		_G.print = realPrint
+		assert.equal(1, #printed)
+		assert.truthy(printed[1]:find("CraftRecipe", 1, true))
 		game.rank = 40
 		mock.fireEvent("SKILL_LINES_CHANGED"); settle(ns, mock)
 		ns.Goals.LevelingCraft.onPass()
 		assert.equal(0, game.stops)
+	end)
+
+	it("a second press while the run is crafting does not issue the craft again", function()
+		local ns, _, game = running()
+		local Craft = ns.Goals.LevelingCraft
+		game.remaining = 3
+		assert.equal("disabled", Craft.state(view(ns)))
+		assert.equal("crafting", Craft.info(view(ns)).why)
+		assert.is_false(Craft.press(view(ns)))
+		assert.equal(1, #game.crafts)
+		-- the queue reads 0 on the last cast, but a cast is going
+		game.remaining, game.casting = 0, true
+		assert.equal("disabled", Craft.state(view(ns)))
+		assert.is_false(Craft.press(view(ns)))
+		-- the batch is over
+		game.casting = false
+		assert.equal("craft", Craft.state(view(ns)))
+		assert.is_true(Craft.press(view(ns)))
+		assert.equal(2, #game.crafts)
+		assert.truthy(Craft.tooltip({ state = "disabled", why = "crafting", spell = 2387 })[1]:find("Crafting", 1, true))
 	end)
 
 	it("ends the run when the profession window closes or combat starts", function()
@@ -457,55 +519,84 @@ describe("known recipes recorded from the profession window", function()
 		local ns, mock, game = harness()
 		game.known = {}
 		start(ns, mock, learnRoute())
-		local calls = 0
-		local real = _G.C_TradeSkillUI.GetAllRecipeIDs
-		_G.C_TradeSkillUI.GetAllRecipeIDs = function() calls = calls + 1; return real() end
 		game.recipes = { [2387] = { learned = true } }
 		mock.fireEvent("TRADE_SKILL_LIST_UPDATE")
 		mock.fireEvent("TRADE_SKILL_LIST_UPDATE")
 		mock.fireEvent("NEW_RECIPE_LEARNED", 2387)
 		mock.advance(ns.Goals.LevelingCraft.RECORD_DELAY)
-		assert.equal(1, calls)
+		assert.same({ 2387 }, game.recipeCalls)
 	end)
 
-	it("falls back to the filtered recipe list when the client has no all-recipes call", function()
+	it("asks only for the learn spells of the active routes of the window's profession", function()
 		local ns, mock, game = harness()
-		game.known = {}
-		start(ns, mock, learnRoute())
-		_G.C_TradeSkillUI.GetFilteredRecipeIDs = _G.C_TradeSkillUI.GetAllRecipeIDs
-		_G.C_TradeSkillUI.GetAllRecipeIDs = nil
-		game.recipes = { [2387] = { learned = true } }
-		mock.fireEvent("TRADE_SKILL_SHOW")
-		mock.advance(ns.Goals.LevelingCraft.RECORD_DELAY); settle(ns, mock)
-		assert.equal(2, view(ns).current)
+		start(ns, mock, craftGoal({ route = {
+			{ type = "learn", spell = 2387 }, { type = "craft", spell = 2387, to = 40 },
+			{ type = "learn", spell = 2389 },
+		} }))
+		game.recipes = { [2387] = { learned = true }, [2389] = { learned = false }, [9999] = { learned = true } }
+		assert.is_true(ns.Goals.LevelingCraft.recordKnown())
+		assert.same({ 2387, 2389 }, game.recipeCalls)
+		assert.same({ [2387] = true }, ns.char.knownRecipes[TAILORING])
 	end)
 
-	it("keeps only learned recipes and never forgets one", function()
-		local ns, _, game = harness()
+	it("reads nothing without an active leveling goal for the profession", function()
+		local ns, mock, game = harness()
+		game.recipes = { [2387] = { learned = true } }
+		assert.is_false(ns.Goals.LevelingCraft.recordKnown())          -- no goal installed
+		start(ns, mock, learnRoute())
+		ns.Goals.Store.setActive("tiw:level", false)
+		assert.is_false(ns.Goals.LevelingCraft.recordKnown())          -- inactive
+		ns.Goals.Store.setActive("tiw:level", true)
+		game.windowProfession = 171
+		assert.is_false(ns.Goals.LevelingCraft.recordKnown())          -- another profession's window
+		assert.same({}, game.recipeCalls)
+		assert.is_nil(ns.char.knownRecipes)
+	end)
+
+	it("never forgets a recipe it recorded", function()
+		local ns, mock, game = harness()
+		start(ns, mock, craftGoal({ route = {
+			{ type = "learn", spell = 2387 }, { type = "learn", spell = 2389 },
+			{ type = "craft", spell = 2387, to = 40 },
+		} }))
 		game.recipes = { [2387] = { learned = true }, [2389] = { learned = false } }
 		assert.is_true(ns.Goals.LevelingCraft.recordKnown())
-		assert.same({ [2387] = true }, ns.char.knownRecipes[TAILORING])
-		game.recipes = { [2389] = { learned = true } }
+		game.recipes = { [2387] = { learned = false }, [2389] = { learned = true } }
 		assert.is_true(ns.Goals.LevelingCraft.recordKnown())
 		assert.same({ [2387] = true, [2389] = true }, ns.char.knownRecipes[TAILORING])
-		assert.is_false(ns.Goals.LevelingCraft.recordKnown())     -- nothing new
+		assert.is_false(ns.Goals.LevelingCraft.recordKnown())
 	end)
 
 	it("records nothing when the window shows no profession or the client lacks the calls", function()
-		local ns, _, game = harness()
+		local ns, mock, game = harness()
+		start(ns, mock, learnRoute())
 		game.recipes = { [2387] = { learned = true } }
 		game.windowProfession = 0
 		assert.is_false(ns.Goals.LevelingCraft.recordKnown())
 		game.windowProfession = TAILORING
-		_G.C_TradeSkillUI.GetAllRecipeIDs = nil
+		_G.C_TradeSkillUI.GetRecipeInfo = nil
 		assert.is_false(ns.Goals.LevelingCraft.recordKnown())
 		_G.C_TradeSkillUI = nil
 		assert.is_false(ns.Goals.LevelingCraft.recordKnown())
 		assert.is_nil(ns.char.knownRecipes)
 	end)
 
+	it("an API error while recording goes to the log and raises nothing", function()
+		local ns, mock, game = harness()
+		local logged = {}
+		ns.dbg = function(msg) logged[#logged + 1] = msg end
+		game.known = {}
+		start(ns, mock, learnRoute())
+		_G.C_TradeSkillUI.GetRecipeInfo = function() error("boom") end
+		mock.fireEvent("TRADE_SKILL_SHOW")
+		assert.has_no.errors(function() mock.advance(ns.Goals.LevelingCraft.RECORD_DELAY) end)
+		assert.equal(1, #logged)
+		assert.truthy(logged[1]:find("boom", 1, true))
+	end)
+
 	it("is a no-op before the character record is bound", function()
-		local ns, _, game = harness()
+		local ns, mock, game = harness()
+		start(ns, mock, learnRoute())
 		ns.char = nil
 		game.recipes = { [2387] = { learned = true } }
 		assert.is_false(ns.Goals.LevelingCraft.recordKnown())
@@ -689,6 +780,22 @@ describe("Craft button frame (criterion 17d)", function()
 		assert.equal(PROF_SPELL, b:GetAttribute("spell"))
 		b._scripts.PostClick(b)
 		assert.same({}, game.crafts)           -- opening is the secure cast's job
+		assert.is_nil(b:GetAttribute("type"))   -- the secure action lives for one click only
+		assert.is_nil(b:GetAttribute("spell"))
+	end)
+
+	it("scans the spellbook once per profession until the spellbook changes", function()
+		local ns, mock, _, _, clip, line = setup()
+		local Craft = ns.Goals.LevelingCraft
+		local scans = 0
+		local real = _G.C_SpellBook.GetSpellBookItemInfo
+		_G.C_SpellBook.GetSpellBookItemInfo = function(...) scans = scans + 1; return real(...) end
+		Craft.setTargets("tracker", clip, { { row = line, goalId = "tiw:level" } })
+		Craft.update(); Craft.update(); Craft.update()
+		assert.equal(1, scans)
+		mock.fireEvent("SPELLS_CHANGED")
+		Craft.update()
+		assert.equal(2, scans)
 	end)
 
 	it("crafts from PostClick while the window is open, with no secure action set", function()
