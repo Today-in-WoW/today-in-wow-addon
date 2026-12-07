@@ -1075,6 +1075,17 @@ describe("goals without kind keep their cells (criterion 26)", function()
 	end)
 end)
 
+describe("Presenter.sizeText (the import preview's count)", function()
+	it("counts steps for a plain goal and route entries for a leveling goal, with the right noun", function()
+		local ns = harness()
+		local P = ns.Goals.Presenter
+		assert.equal("1 step", P.sizeText({ steps = { {} } }))
+		assert.equal("3 steps", P.sizeText({ steps = { {}, {}, {} } }))
+		assert.equal("1 route entry", P.sizeText({ kind = "leveling", steps = {}, route = { {} } }))
+		assert.equal("4 route entries", P.sizeText({ kind = "leveling", steps = {}, route = { {}, {}, {}, {} } }))
+	end)
+end)
+
 -- ===========================================================================
 -- Presenter.matrix — a goal with no steps and a skill `done` (a leveling goal)
 -- ===========================================================================

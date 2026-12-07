@@ -466,6 +466,14 @@ local function withLeveling(entry, rec, surface)
 	return entry
 end
 
+-- "3 steps", or "1 route entry": the size of a goal for the import preview. A leveling
+-- goal has no steps; it counts route entries.
+function Presenter.sizeText(goal)
+	local count, one, many = #goal.steps, "step", "steps"
+	if goal.kind == "leveling" then count, one, many = #goal.route, "route entry", "route entries" end
+	return count .. " " .. (count == 1 and one or many)
+end
+
 -- First OTHER known character assigned, eligible, and not yet done for a perchar
 -- goal — the "do it here next" nudge. nil for account goals, an account-wide-done
 -- goal, or when no such character exists.

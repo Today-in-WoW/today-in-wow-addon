@@ -383,6 +383,8 @@ end
 -- A pack bundle { v, id, rev, name?, goals[] } (goal-format-v1 §5 / bundle
 -- envelope). Mirrors the backend's validate_bundle: wrapper fields + every member
 -- goal must pass checkShape. Never emit/accept a bundle a per-goal install rejects.
+-- true, recipesByMember (the numeric-key recipes checkShape made, by member index; nil
+-- for a member without any)  |  nil, err. Does not change the bundle.
 local function checkBundleShape(b)
 	if type(b) ~= "table" then return nil, "not a pack table" end
 	if not Codec.BUNDLE_SCHEMAS[b.v] then return nil, "unsupported pack schema version" end
@@ -392,12 +394,14 @@ local function checkBundleShape(b)
 	if type(b.goals) ~= "table" then return nil, "pack goals required" end
 	if #b.goals == 0 then return nil, "pack needs at least one goal" end
 	if #b.goals > Codec.MAX_PACK_GOALS then return nil, "pack has too many goals" end
+	local recipesByMember = {}
 	for i = 1, #b.goals do
 		local gok, gerr = checkShape(b.goals[i])
 		if not gok then return nil, "pack goal " .. i .. ": " .. gerr end
+		recipesByMember[i] = gerr or false   -- checkShape's second value is the recipes on success
 		if #b.goals[i].steps > Codec.MAX_STEPS then return nil, "pack goal " .. i .. " has too many steps" end
 	end
-	return true
+	return true, recipesByMember
 end
 
 -- goal table -> "!TIWG:1!…" string, or nil, err (shape failure / libs missing).
@@ -491,11 +495,10 @@ function Codec.decodeBundle(str)
 	local ok, bundle = Ace:Deserialize(serialized)
 	if not ok then return nil, "pack deserialize failed" end
 
-	local sok, serr = checkBundleShape(bundle)
-	if not sok then return nil, serr end
-	for _, member in ipairs(bundle.goals) do
-		local _, recipes = checkShape(member)
-		installRecipes(member, recipes)
+	local sok, recipesByMember = checkBundleShape(bundle)
+	if not sok then return nil, recipesByMember end
+	for i, member in ipairs(bundle.goals) do
+		installRecipes(member, recipesByMember[i] or nil)
 	end
 
 	return bundle
