@@ -62,7 +62,7 @@ local function routeItems(recipes)
 	local items, seen = {}, {}
 	local function add(value)
 		local id = tonumber(value)
-		if id and not seen[id] then
+		if id and id > 0 and not seen[id] then   -- out 0: an enchant makes no item
 			seen[id] = true
 			items[#items + 1] = id
 		end

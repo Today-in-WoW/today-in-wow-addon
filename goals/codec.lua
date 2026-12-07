@@ -238,17 +238,24 @@ local function checkLevelingRoute(route, target)
 		local ok, err = checkLevelingEntry(i, route[i])
 		if not ok then return nil, err end
 	end
-	local previousTo
+	-- `to` rises along the route as each faction sees it: an entry without a faction is in both
+	-- views, so an Alliance and a Horde recipe may cover the same range side by side.
+	local previousTo = {}
 	for i = 1, #route do
 		local entry = route[i]
 		if entry.type == "craft" then
-			if previousTo and entry.to <= previousTo then
-				return nil, "route[" .. i .. "] to must be above the previous craft entry's to (" .. previousTo .. ")"
+			local views = (entry.faction == "A" or entry.faction == "H") and { entry.faction } or { "A", "H" }
+			local before
+			for _, v in ipairs(views) do
+				if previousTo[v] and (not before or previousTo[v] > before) then before = previousTo[v] end
+			end
+			if before and entry.to <= before then
+				return nil, "route[" .. i .. "] to must be above the previous craft entry's to (" .. before .. ")"
 			end
 			if entry.to > target then
 				return nil, "route[" .. i .. "] to must be at most the goal target (" .. target .. ")"
 			end
-			previousTo = entry.to
+			for _, v in ipairs(views) do previousTo[v] = entry.to end
 		end
 	end
 	return true
