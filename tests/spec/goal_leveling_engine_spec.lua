@@ -164,6 +164,76 @@ describe("leveling reader", function()
 		assert.same({}, ns.Goals.LevelingReader.read(levelingGoal()).known)
 	end)
 
+	it("counts a learn spell as known when the character's record has it, even if the call says no", function()
+		local ns = harness()
+		ns.char = { knownRecipes = { [TAILORING] = { [2387] = true } } }
+		assert.same({ 2387 }, ns.Goals.LevelingReader.read(levelingGoal()).known)
+	end)
+
+	it("counts a recorded spell as known when the client has no known-spell call", function()
+		local ns = harness()
+		_G.C_SpellBook = nil
+		ns.char = { knownRecipes = { [TAILORING] = { [2387] = true } } }
+		assert.same({ 2387 }, ns.Goals.LevelingReader.read(levelingGoal()).known)
+	end)
+
+	it("reads only the record of the goal's own profession", function()
+		local ns = harness()
+		ns.char = { knownRecipes = { [171] = { [2387] = true } } }
+		assert.same({}, ns.Goals.LevelingReader.read(levelingGoal()).known)
+	end)
+
+	it("reads on without a character record", function()
+		local ns = harness()
+		ns.char = nil
+		assert.same({}, ns.Goals.LevelingReader.read(levelingGoal()).known)
+	end)
+
+	it("recordKnown stores spells per skill line, tells whether anything is new, and ignores junk", function()
+		local ns = harness()
+		ns.char = {}
+		local Reader = ns.Goals.LevelingReader
+		assert.is_true(Reader.recordKnown(TAILORING, { 2387, "2389", "x" }))
+		assert.same({ [TAILORING] = { [2387] = true, [2389] = true } }, ns.char.knownRecipes)
+		assert.is_false(Reader.recordKnown(TAILORING, { 2387 }))
+		assert.is_true(Reader.recordKnown(171, { 2330 }))
+		assert.same({ [2330] = true }, ns.char.knownRecipes[171])
+		assert.is_false(Reader.recordKnown(TAILORING, {}))
+		assert.is_false(Reader.recordKnown(nil, { 1 }))
+	end)
+
+	it("recordKnown does nothing before the character record is bound", function()
+		local ns = harness()
+		ns.char = nil
+		assert.is_false(ns.Goals.LevelingReader.recordKnown(TAILORING, { 2387 }))
+	end)
+
+	it("a new record marks the plan dirty, so a learn entry moves on without a reload", function()
+		local ns, mock = harness()
+		ns.char = {}
+		start(ns, mock, levelingGoal())
+		assert.equal(2, view(ns).current)          -- the learn entry blocks
+		local plans = countPlans(ns)
+		ns.Goals.LevelingReader.recordKnown(TAILORING, { 2387 })
+		assert.equal(0, plans.n)                   -- the mark only arms the debounce
+		settle(ns, mock)
+		assert.equal(1, plans.n)
+		assert.equal(3, view(ns).current)
+		ns.Goals.LevelingReader.recordKnown(TAILORING, { 2387 })    -- nothing new: no pass
+		settle(ns, mock)
+		assert.equal(1, plans.n)
+	end)
+
+	it("markLevelingDirty does nothing without an active leveling goal", function()
+		local ns, mock = harness()
+		local plans = countPlans(ns)
+		ns.Goals.Engine.Start()
+		mock.advance(1)
+		ns.Goals.Engine.markLevelingDirty()
+		settle(ns, mock)
+		assert.equal(0, plans.n)
+	end)
+
 	it("returns nil and a message when the skill cannot be read", function()
 		local ns = harness()
 		_G.GetProfessions = nil

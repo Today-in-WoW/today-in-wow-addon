@@ -284,6 +284,7 @@ local function onWheel(_, delta) doScroll(delta) end
 
 local headers, lines = {}, {}   -- widget pools
 local hCount, lCount = 0, 0      -- cursors into the pools per rebuild
+local craftTargets = {}          -- this rebuild's current-craft rows, { row, goalId } (the Craft button's places)
 
 -- The Directions controls. Both surfaces press the same way: Stop ends the route,
 -- anything else starts one. `self` carries goalId, stepIndex (a step control) and action.
@@ -534,7 +535,7 @@ end
 
 -- A step line: marker (dash, or green check when done) + optional icon + text.
 -- Done steps are dimmed; stale steps are amber. Returns the row height.
-local function configStep(fr, step, y, contentW, goalId, unsupported)
+local function configStep(fr, step, y, contentW, goalId, unsupported, reserveW)
 	local r = step.result
 	local done = r and r.done
 	fr.onClick = nil
@@ -561,7 +562,7 @@ local function configStep(fr, step, y, contentW, goalId, unsupported)
 	end
 	fr.text:ClearAllPoints()
 	fr.text:SetPoint("TOPLEFT", textX, 0)
-	fr.text:SetWidth(contentW - textX - 2 - linkW)
+	fr.text:SetWidth(contentW - textX - 2 - linkW - (reserveW or 0))
 	if ns.Goals.Links then ns.Goals.Links.render(fr, fr.text, count .. tostring(step.label))
 	else fr.text:SetText(count .. tostring(step.label)) end
 	if done then
@@ -625,7 +626,11 @@ end
 -- `lv` is Presenter.levelingPinned's table. Returns the height used.
 --
 -- The current entry's row carries `currentEntry` (the presenter's `current` table).
--- The Craft button (Task 13) anchors to that row, top right, as the Go link does.
+-- The Craft button (goals/leveling_craft.lua) sits over that row's top right, as the Go link
+-- does, but it is NOT a child of the row or anchored to it: rows are pooled and re-laid in
+-- combat, and a protected button must not be in their anchor family. The row only reports its
+-- place (craftTargets), and the button module places the button in screen units. The row
+-- keeps room for the button at the end of its text.
 local function configLeveling(lv, y, contentW, goalId, unsupported)
 	if lv.error then
 		return configText(acquireLine(), "Cannot plan this route: " .. tostring(lv.error),
@@ -643,7 +648,11 @@ local function configLeveling(lv, y, contentW, goalId, unsupported)
 	if cur.levelText then label = label .. "  |cffff8080" .. cur.levelText .. "|r" end
 	local fr = acquireLine()
 	fr.currentEntry = cur
-	local h = configStep(fr, { index = 0, label = label, result = { done = false } }, y, contentW, goalId, unsupported)
+	local Craft = ns.Goals.LevelingCraft
+	local reserve = Craft and Craft.reserveWidth(goalId) or 0
+	local h = configStep(fr, { index = 0, label = label, result = { done = false } }, y, contentW,
+		goalId, unsupported, reserve)
+	craftTargets[#craftTargets + 1] = { row = fr, goalId = goalId }
 	if cur.missingText then
 		h = h + configText(acquireLine(), cur.missingText, INDENT + 8, 0.8, 0.62, 0.4, y - h, contentW)
 	end
@@ -657,6 +666,7 @@ function rebuild()
 	if not frame then return end
 	local t0 = debugprofilestop and debugprofilestop()
 	hCount, lCount = 0, 0
+	craftTargets = {}
 
 	local c = cfg()
 	local width = c.width or DEFAULT_WIDTH
@@ -692,6 +702,7 @@ function rebuild()
 		for i = 1, #headers do headers[i]:Hide() end
 		for i = 1, #lines do lines[i]:Hide() end
 		frame:SetHeight(HEADER_BAND)
+		if ns.Goals.LevelingCraft then ns.Goals.LevelingCraft.setTargets("tracker", nil, {}) end
 		return
 	end
 	frame.scrollFrame:Show()
@@ -778,6 +789,8 @@ function rebuild()
 
 	for i = hCount + 1, #headers do headers[i]:Hide() end
 	for i = lCount + 1, #lines do lines[i]:Hide() end
+	-- Tell the Craft button where the current craft rows are (a store only; safe in combat).
+	if ns.Goals.LevelingCraft then ns.Goals.LevelingCraft.setTargets("tracker", sf, craftTargets) end
 
 	if ns.dbg and t0 then ns.dbg(string.format("tracker rebuild %.1fms (%d goals)", debugprofilestop() - t0, #vm.goals)) end
 end
@@ -940,6 +953,8 @@ end
 -- Engine render target: cache the payload, refresh the tracker if it's open.
 function Panel.render(flatVM)
 	lastFlat = flatVM or {}
+	-- The Craft button's stop rule reads the plan this pass just made.
+	if ns.Goals.LevelingCraft then ns.Goals.LevelingCraft.onPass() end
 	if frame and frame:IsShown() then rebuild() end
 	-- Let the main window refresh its Goals/Account tabs off the same fresh pass.
 	if ns.Goals.UIMain and ns.Goals.UIMain.OnRender then ns.Goals.UIMain.OnRender() end

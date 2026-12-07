@@ -331,6 +331,16 @@ function Engine.markDirtyFor(evaluatorName)
 	schedulePass()
 end
 
+-- Mark every active leveling goal's plan dirty and arm the debounced pass: for a plan
+-- input no game event announces (the character's record of known recipes changed).
+-- Does nothing without an active leveling goal.
+function Engine.markLevelingDirty()
+	if #levelers == 0 then return end
+	for i = 1, #levelers do dirty[levelers[i]] = true end
+	noteEvent("(Engine.markLevelingDirty)", #levelers)
+	schedulePass()
+end
+
 -- Build the dirty-flag router from the Store's active goals and begin
 -- listening. Safe to call again after activation changes (re-derives the
 -- event union).

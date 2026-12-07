@@ -949,9 +949,11 @@ local function configLevelingRow(fr, spec, y, width, size)
 
 	fr.mark:ClearAllPoints(); fr.mark:SetPoint("TOPLEFT", 0, -1 - top)
 	fr.mark:SetText(spec.mark or ""); fr.mark:SetTextColor(c[1], c[2], c[3])
-	fr.right:ClearAllPoints(); fr.right:SetPoint("TOPRIGHT", -2, -2 - top)
+	-- The current craft entry keeps room at its right end for the Craft button.
+	local reserve = spec.reserve or 0
+	fr.right:ClearAllPoints(); fr.right:SetPoint("TOPRIGHT", -2 - reserve, -2 - top)
 	fr.right:SetText(spec.right or ""); fr.right:SetTextColor(c[1], c[2], c[3])
-	local rightW = spec.right and (math.ceil(fr.right:GetStringWidth()) + 8) or 0
+	local rightW = (spec.right and (math.ceil(fr.right:GetStringWidth()) + 8) or 0) + reserve
 
 	fr.text:ClearAllPoints(); fr.text:SetPoint("TOPLEFT", indent, -1 - top)
 	fr.text:SetWidth(width - indent - rightW)
@@ -969,8 +971,9 @@ local function configLevelingRow(fr, spec, y, width, size)
 		fr.sub:Hide()
 	end
 
-	-- Task 13: the Craft button of the current craft entry anchors to this row
-	-- (fr.currentEntry is the presenter's entry; nil on every other row).
+	-- fr.currentEntry is the presenter's entry of the current row; nil on every other row. The
+	-- Craft button (goals/leveling_craft.lua) sits over this row's top right, but it is not a
+	-- child of the row or anchored to it (see layoutLeveling).
 	fr.currentEntry = spec.entry
 	fr.item = spec.item
 	fr:EnableMouse(spec.item ~= nil)
@@ -1019,16 +1022,27 @@ local function levelingRowSpecs(lv)
 	return specs
 end
 
--- Lay the leveling rows into the detail scroll child from y; returns the new y.
-local function layoutLeveling(G, sc, lv, y, width, size)
+-- Lay the leveling rows into the detail scroll child from y; returns the new y. The current
+-- row is reported to the Craft button, which places itself over it in screen units, clipped to
+-- the detail scroll frame. The rows are pooled and the pane is re-laid in combat, so the
+-- protected button must not be anchored to them.
+local function layoutLeveling(G, sc, lv, y, width, size, goalId)
+	local Craft = ns.Goals.LevelingCraft
+	local reserve = Craft and Craft.reserveWidth(goalId) or 0
+	local targets = {}
 	local n = 0
 	for _, spec in ipairs(levelingRowSpecs(lv)) do
 		n = n + 1
 		local fr = G.lvRows[n]
 		if not fr then fr = newLevelingRow(sc); G.lvRows[n] = fr end
+		if spec.entry then
+			spec.reserve = reserve
+			targets[#targets + 1] = { row = fr, goalId = goalId }
+		end
 		y = y - configLevelingRow(fr, spec, y, width, size) - 2
 	end
 	for i = n + 1, #G.lvRows do G.lvRows[i]:Hide() end
+	if Craft then Craft.setTargets("main", G.dScroll.sf, targets) end
 	return y
 end
 
@@ -1061,6 +1075,7 @@ function renderDetail(entry)
 		G.dirRow = false
 		anchorDetailScroll(G)
 		G.dHint:Show()
+		if ns.Goals.LevelingCraft then ns.Goals.LevelingCraft.setTargets("main", nil, {}) end
 		return
 	end
 	G.dHint:Hide()
@@ -1117,9 +1132,10 @@ function renderDetail(entry)
 	if entry.leveling then
 		-- A leveling goal has no steps: its route and materials take their place.
 		G.dStepsLabel:Hide()
-		y = layoutLeveling(G, sc, entry.leveling, y, width, size)
+		y = layoutLeveling(G, sc, entry.leveling, y, width, size, entry.id)
 	else
 		for i = 1, #G.lvRows do G.lvRows[i]:Hide() end
+		if ns.Goals.LevelingCraft then ns.Goals.LevelingCraft.setTargets("main", nil, {}) end
 		G.dStepsLabel:ClearAllPoints(); G.dStepsLabel:SetPoint("TOPLEFT", 0, y)
 		G.dStepsLabel:Show()
 		y = y - 20

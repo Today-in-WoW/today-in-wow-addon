@@ -24,7 +24,10 @@ ns.Goals = ns.Goals or {}
 --                IsPlayerSpell is only a deprecation fallback there (Deprecated_SpellBook,
 --                fdid 7275890, behind a CVar), so it is the second choice. With neither
 --                call no recipe reads as known, and a `learn` entry stays not done.
---                Only the route's `learn` spells are asked.
+--                Only the route's `learn` spells are asked. A spell also counts as known
+--                when the character's record has it (recordKnown, below): the Craft button
+--                module writes that record from the profession window's recipe list, so a
+--                client that answers false for a recipe spell cannot block a route for ever.
 --   level        UnitLevel("player")
 --   faction      UnitFactionGroup("player") tag: "Alliance" -> "A", "Horde" -> "H",
 --                anything else (Neutral) -> nil, which shows every entry.
@@ -35,7 +38,8 @@ ns.Goals = ns.Goals or {}
 --                source. A bank never opened counts as nothing.
 --
 -- NOT verified in game: that C_SpellBook.IsSpellKnown answers true for a profession
--- recipe before the profession window has been opened.
+-- recipe before the profession window has been opened (the record above is the answer
+-- when it does not).
 -- ===========================================================================
 
 local LevelingReader = {}
@@ -77,6 +81,13 @@ local function routeItems(recipes)
 	return items
 end
 
+-- The spells the character's record holds for one profession, as a set.
+local function recordedKnown(skillLine)
+	local char = ns.char
+	local all = type(char) == "table" and char.knownRecipes
+	return type(all) == "table" and type(all[skillLine]) == "table" and all[skillLine] or {}
+end
+
 local function factionOf()
 	local tag = UnitFactionGroup and UnitFactionGroup("player")
 	if tag == "Alliance" then return "A" end
@@ -94,9 +105,11 @@ function LevelingReader.read(goal)
 
 	local known = {}
 	local isKnown = knownSpellCall()
-	if isKnown then
-		for _, entry in ipairs(goal.route or {}) do
-			if entry.type == "learn" and isKnown(entry.spell) then known[#known + 1] = entry.spell end
+	local recorded = recordedKnown(goal.profession)
+	for _, entry in ipairs(goal.route or {}) do
+		if entry.type == "learn"
+			and ((isKnown and isKnown(entry.spell)) or recorded[tonumber(entry.spell)]) then
+			known[#known + 1] = entry.spell
 		end
 	end
 
@@ -116,6 +129,34 @@ function LevelingReader.read(goal)
 
 	local char = { skill = skill, max = max, known = known, level = UnitLevel("player"), faction = factionOf() }
 	return char, bags, bank
+end
+
+-- Record recipe spells the player knows for one profession (skill line id), in the
+-- character's saved data: ns.char.knownRecipes[skillLine] = { [spell] = true }. Add-only:
+-- a recipe seen as learned stays known. Returns true when something new was recorded, and
+-- then marks the leveling plans dirty so a `learn` entry moves on without a reload.
+-- ns.char is bound at PLAYER_LOGIN (core/session.lua); before that this does nothing.
+function LevelingReader.recordKnown(skillLine, spells)
+	local char = ns.char
+	if type(char) ~= "table" or not skillLine then return false end
+	local all = type(char.knownRecipes) == "table" and char.knownRecipes or {}
+	local set = all[skillLine] or {}
+	local changed = false
+	for _, spell in ipairs(spells or {}) do
+		spell = tonumber(spell)
+		if spell and not set[spell] then
+			set[spell] = true
+			changed = true
+		end
+	end
+	if changed then
+		all[skillLine] = set
+		char.knownRecipes = all
+	end
+	if changed and ns.Goals.Engine and ns.Goals.Engine.markLevelingDirty then
+		ns.Goals.Engine.markLevelingDirty()
+	end
+	return changed
 end
 
 return ns

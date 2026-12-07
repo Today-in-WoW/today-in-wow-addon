@@ -33,6 +33,7 @@ read_globals = {
 	"TomTom",                                  -- goals/directions_adapter.lua: optional arrow addon, checked per call
 	"C_Container",                             -- goals/substrate.lua: bag and bank inventory scan
 	"C_SpellBook", "IsPlayerSpell",            -- goals/leveling_reader.lua: is a recipe spell known
+	"SpellStopCasting",                         -- goals/leveling_craft.lua: stop a craft (what Esc runs)
 	"GetItemCount",                            -- goals/evaluators/item.lua: fallback when C_Item.GetItemCount is missing
 	"GetNumLootItems", "GetLootSlotType", "GetLootSlotLink", "GetLootSlotInfo", "GetLootSourceInfo",
 	"C_PartyInfo", "C_Loot", "IsInInstance",    -- encounter/loot collectors: loot method + legacy-loot + instance check
