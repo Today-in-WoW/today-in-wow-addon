@@ -51,6 +51,7 @@ goals\catalog.lua
 goals\catalog_forever.lua
 goals\season.lua
 goals\presenter.lua
+goals\directions.lua
 goals\links.lua
 goals\autohide.lua
 goals\settings_model.lua

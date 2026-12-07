@@ -1,0 +1,115 @@
+local _, ns = ...
+ns = ns or {}
+
+-- ===========================================================================
+-- goals/directions.lua  ·  which location a goal guides to, and when guidance ends
+--
+-- Pure: no WoW API call. The adapter supplies the player's position and the
+-- resolver, so specs drive this module with plain tables.
+--   here    = { instance = <map id|nil>, point = <point|nil> }
+--   point   = { inst = <number>, x = <yards>, y = <yards> }
+--   resolve = function(at) -> point | nil   (nil: the client cannot place `at`)
+--   target  = { index = <step index|nil>, at = <at> }   (index nil: goal-level at)
+--   route   = { goalId, target, leg }   (leg is the list Directions.plan returns)
+-- ===========================================================================
+
+ns.Goals = ns.Goals or {}
+local Directions = {}
+ns.Goals.Directions = Directions
+
+Directions.ARRIVE_YARDS = 30
+
+function Directions.arrived(at, here, resolve)
+	if at.enter then return here.instance == at.enter end
+	local target, mine = resolve(at), here.point
+	if not (target and mine and target.inst == mine.inst) then return false end
+	local dx, dy = target.x - mine.x, target.y - mine.y
+	return math.sqrt(dx * dx + dy * dy) <= Directions.ARRIVE_YARDS
+end
+
+function Directions.openTargets(_, entry, unsupported)
+	local skip = {}
+	for _, index in ipairs(unsupported) do skip[index] = true end
+	local targets = {}
+	for _, step in ipairs(entry.steps) do
+		if step.at and not step.ignored and step.result.done ~= true and not skip[step.index] then
+			targets[#targets + 1] = { index = step.index, at = step.at }
+		end
+	end
+	return targets
+end
+
+-- Rank key: same-inst targets by straight-line distance, then every other
+-- target (other inst, or a point that is missing) in step order.
+local function rank(target, here, resolve)
+	local point, mine = resolve(target.at), here.point
+	if point and mine and point.inst == mine.inst then
+		local dx, dy = point.x - mine.x, point.y - mine.y
+		return 1, math.sqrt(dx * dx + dy * dy)
+	end
+	return 2, 0
+end
+
+function Directions.pickTarget(goal, entry, unsupported, here, resolve, stepIndex)
+	local open = Directions.openTargets(goal, entry, unsupported)
+	if stepIndex then
+		for _, target in ipairs(open) do
+			if target.index == stepIndex then
+				if Directions.arrived(target.at, here, resolve) then return nil end
+				return target
+			end
+		end
+		return nil
+	end
+	if #open == 0 then
+		if entry.at and not Directions.arrived(entry.at, here, resolve) then
+			return { at = entry.at }
+		end
+		return nil
+	end
+	local best, bestGroup, bestDistance
+	for _, target in ipairs(open) do
+		if not Directions.arrived(target.at, here, resolve) then
+			local group, distance = rank(target, here, resolve)
+			if not best or group < bestGroup or (group == bestGroup and distance < bestDistance) then
+				best, bestGroup, bestDistance = target, group, distance
+			end
+		end
+	end
+	return best
+end
+
+function Directions.plan(target, label)
+	return { { text = label, at = target.at } }
+end
+
+local function labelFor(goal, entry, target)
+	if target.index == nil then return goal.name end
+	for _, step in ipairs(entry.steps) do
+		if step.index == target.index then return step.label end
+	end
+end
+
+local function stillOpen(target, goal, entry, unsupported)
+	if target.index == nil then return true end
+	for _, open in ipairs(Directions.openTargets(goal, entry, unsupported)) do
+		if open.index == target.index then return true end
+	end
+	return false
+end
+
+function Directions.advance(route, goal, entry, unsupported, here, resolve)
+	local target = route.target
+	if stillOpen(target, goal, entry, unsupported) and not Directions.arrived(target.at, here, resolve) then
+		return route
+	end
+	local nextTarget = Directions.pickTarget(goal, entry, unsupported, here, resolve, nil)
+	if not nextTarget then return nil end
+	return {
+		goalId = route.goalId,
+		target = nextTarget,
+		leg = Directions.plan(nextTarget, labelFor(goal, entry, nextTarget)),
+	}
+end
+
+return ns
