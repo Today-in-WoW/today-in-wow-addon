@@ -264,6 +264,32 @@ describe("Craft button count", function()
 		assert.equal(20, ns.Goals.LevelingCraft.count(view(ns), { [2996] = 800, [2997] = 900 }))
 	end)
 
+	-- A craft gives at most one skill point, so a press of this many crafts cannot run past the
+	-- entry's `to` and does not depend on the addon's stop (in game on 2026-12-07 a press kept
+	-- crafting past `to`).
+	it("is never more than the skill points left to the entry's `to`", function()
+		local ns, mock = harness()
+		bags(mock, { { 2996, 500 }, { 2997, 500 } })
+		local g = craftGoal()
+		g.recipes[2387] = { out = 2575, n = 1, yellow = 25, grey = 45, reagents = { { 2996, 2 }, { 2997, 1 } } }
+		start(ns, mock, g)
+		assert.is_true(view(ns).entries[1].crafts > 20)   -- padded for the yellow and green range
+		assert.equal(20, ns.Goals.LevelingCraft.count(view(ns)))   -- skill 20, to 40
+	end)
+
+	it("crafts what later steps need once the skill has passed `to`", function()
+		local ns, mock, game = harness()
+		bags(mock, { { 2996, 500 }, { 2997, 500 } })
+		local g = craftGoal()
+		g.recipes[2389] = { out = 2576, n = 1, yellow = 60, grey = 100, reagents = { { 2575, 1 } } }
+		game.rank = 45
+		start(ns, mock, g)
+		assert.equal(1, view(ns).current)            -- skill 45 is past 40, but entry 2 needs Linen Belts
+		local crafts = view(ns).entries[1].crafts
+		assert.is_true(crafts > 0)
+		assert.equal(crafts, ns.Goals.LevelingCraft.count(view(ns)))
+	end)
+
 	it("is 0 for a view with no craft entry", function()
 		local ns = harness()
 		assert.equal(0, ns.Goals.LevelingCraft.count(nil, {}))

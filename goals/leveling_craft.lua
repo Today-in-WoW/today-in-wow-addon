@@ -146,9 +146,13 @@ local function bagCount(item)
 	return count and count(item) or 0
 end
 
--- Crafts the bags allow for the current craft entry, at most the planned crafts. `bags` is
--- { [item] = count }; without it the live bags are read. The bank does not count: the game
--- crafts from the bags.
+-- Crafts the bags allow for the current craft entry, at most the planned crafts, and at most the
+-- skill points left to the entry's `to`: a craft gives at most one point, so a press never runs past
+-- `to` even when the stop does not end the client's repeat (in game on 2026-12-07 a press of the
+-- planned count kept crafting past `to`). A craft that gives no point leaves the step current, and
+-- the next press crafts the rest. Once the skill is past `to`, the entry is current only for what
+-- later steps use, and a press crafts all of it. `bags` is { [item] = count }; without it the live
+-- bags are read. The bank does not count: the game crafts from the bags.
 function LevelingCraft.count(vm, bags)
 	local entry = craftEntry(vm)
 	if not entry then return 0 end
@@ -162,7 +166,10 @@ function LevelingCraft.count(vm, bags)
 			allowed = math.min(allowed, math.floor(have / qty))
 		end
 	end
-	return math.min(allowed, entry.crafts or 0)
+	local count = math.min(allowed, entry.crafts or 0)
+	local left = (tonumber(entry.to) or 0) - (tonumber(vm.skill) or 0)
+	if left > 0 then count = math.min(count, left) end
+	return count
 end
 
 -- True while the profession window shows `profession` (a skill line id).
@@ -299,7 +306,8 @@ function LevelingCraft.tooltip(info)
 	elseif info.why == "trainer" then
 		return { "The trainer cannot teach " .. name .. " yet.", "Check the trainer window for what it needs." }
 	elseif info.state == "craft" then
-		return { "Craft " .. info.count .. " x " .. name, "Stops when this step is done." }
+		return { "Craft " .. info.count .. " x " .. name,
+			"At most one per skill point left. If some give no point, press again." }
 	elseif info.state == "open" then
 		if canStartCraft() then
 			return { "Open the profession window", "Press again there to craft " .. name .. "." }
