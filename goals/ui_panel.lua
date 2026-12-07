@@ -470,6 +470,7 @@ local function acquireLine()
 	lCount = lCount + 1
 	local fr = lines[lCount]
 	if not fr then fr = newLine(); lines[lCount] = fr end
+	fr.currentEntry = nil   -- only a leveling goal's current row sets it (configLeveling)
 	fr:Show()
 	return fr
 end
@@ -618,6 +619,36 @@ local function configText(fr, str, x, cr, cg, cb, y, contentW)
 	return h
 end
 
+-- A leveling goal's body (profession leveling D8): only the entry that is current now,
+-- the craft count beside it and the reagents missing from the bags under it. Done
+-- entries, waiting entries, notes and the materials list stay in the /tiw window.
+-- `lv` is Presenter.levelingPinned's table. Returns the height used.
+--
+-- The current entry's row carries `currentEntry` (the presenter's `current` table).
+-- The Craft button (Task 13) anchors to that row, top right, as the Go link does.
+local function configLeveling(lv, y, contentW, goalId, unsupported)
+	if lv.error then
+		return configText(acquireLine(), "Cannot plan this route: " .. tostring(lv.error),
+			INDENT, 1, 0.82, 0, y, contentW)
+	end
+	if lv.notPlanned then
+		return configText(acquireLine(), "Planning the route...", INDENT, 0.5, 0.5, 0.5, y, contentW)
+	end
+	local cur = lv.current
+	if not cur then return 0 end
+
+	local label = cur.text
+	if cur.crafts then label = label .. "  |cff9d9d9d" .. cur.crafts .. "|r" end
+	if cur.levelText then label = label .. "  |cffff8080" .. cur.levelText .. "|r" end
+	local fr = acquireLine()
+	fr.currentEntry = cur
+	local h = configStep(fr, { index = 0, label = label, result = { done = false } }, y, contentW, goalId, unsupported)
+	if cur.missingText then
+		h = h + configText(acquireLine(), cur.missingText, INDENT + 8, 0.8, 0.62, 0.4, y - h, contentW)
+	end
+	return h
+end
+
 -- Rebuild the tracker from the cached flat view-model. The frame auto-fits its
 -- height up to the per-layout Max Height; taller content scrolls inside a
 -- viewport, with a scrollbar on the configured side. No-op without a frame.
@@ -682,7 +713,9 @@ function rebuild()
 				y = y - configText(acquireLine(), "Go: " .. tostring(route.leg[1].text),
 					INDENT, 0.6, 0.9, 0.6, y, contentW)
 			end
-			if not isCollapsed(g.id, g.state == "done") then
+			if g.leveling and not isCollapsed(g.id, g.state == "done") then
+				y = y - configLeveling(g.leveling, y, contentW, g.id, unsupported)
+			elseif not isCollapsed(g.id, g.state == "done") then
 				-- Long step lists preview the first few; the rest hide behind a
 				-- clickable "… N more" row (per-goal expand).
 				local n = #g.steps
@@ -877,13 +910,29 @@ local function build()
 	applyBackground()
 	applyVisibility()   -- CreateFrame shows by default; respect the restored toggle / Edit Mode
 
-	-- Re-render when async item/entity names finish loading (link tokens).
-	if ns.Goals.Links then
-		ns.Goals.Links.RegisterRefresh(function()
-			if frame and frame:IsShown() then rebuild() end
-			if ns.Goals.UIMain and ns.Goals.UIMain.OnRender then ns.Goals.UIMain.OnRender() end
-		end)
+	-- Re-render when async item/entity names finish loading (link tokens, and the item
+	-- names of a leveling goal's materials).
+	local function refreshNames()
+		if frame and frame:IsShown() then rebuild() end
+		if ns.Goals.UIMain and ns.Goals.UIMain.OnRender then ns.Goals.UIMain.OnRender() end
 	end
+	if ns.Goals.Links then ns.Goals.Links.RegisterRefresh(refreshNames) end
+
+	-- A leveling goal asks the client for spell names and rank names it has not cached
+	-- (Presenter.levelingPinned). Spell data arrives on its own events, both with the
+	-- spell id first (SpellDocumentation, fdid 4637244). Redraw, debounced, for the spells it asked for.
+	local spellFrame = CreateFrame("Frame")
+	local spellPending
+	spellFrame:RegisterEvent("SPELL_DATA_LOAD_RESULT")
+	spellFrame:RegisterEvent("SPELL_TEXT_UPDATE")
+	spellFrame:SetScript("OnEvent", function(_, _, spellID)
+		if spellPending or not ns.Goals.Presenter.spellRequested(spellID) then return end
+		spellPending = true
+		C_Timer.After(0.2, function()
+			spellPending = false
+			refreshNames()
+		end)
+	end)
 	return f
 end
 

@@ -1085,3 +1085,427 @@ describe("Presenter.matrix — skill progress of a goal with no steps", function
 		assert.is_nil(cell.progress)
 	end)
 end)
+
+-- ===========================================================================
+-- Presenter.levelingPinned / levelingDetail — a leveling goal on the pinned
+-- section and in the /tiw window (profession leveling D8, criteria 17-21).
+-- The vm is the REAL Engine.levelingView of a goal planned from a mocked
+-- character, so each criterion is checked through the whole read-plan-present
+-- chain. Names come from the client: C_Spell.GetSpellName / GetSpellSubtext
+-- (SpellDocumentation, fdid 4637244) and C_Item.GetItemNameByID (ItemDocumentation,
+-- fdid 4637136), both Forever client API files; nil while the data is not cached.
+-- ===========================================================================
+
+describe("leveling goal display", function()
+	local TAILORING = 197
+	local ID = "tiw:level"
+
+	local SPELL_NAME = {
+		[3908] = "Tailoring", [3909] = "Tailoring",
+		[2387] = "Linen Belt", [2389] = "Linen Cloak", [2393] = "Heavy Gloves", [2395] = "Silk Hood",
+	}
+	local SPELL_SUB = { [3908] = "Apprentice", [3909] = "Journeyman" }
+	local ITEM_NAME = { [2996] = "Linen Cloth", [2997] = "Wool Cloth", [2320] = "Coarse Thread" }
+
+	-- rank 75 | craft 2387 to 40 (note) | craft 2389 to 75 | rank 150 (level 10) |
+	-- craft 2393 to 100 (Horde) | learn 2395 (Alliance, trainer label)
+	local function levelingGoal()
+		return {
+			v = 3, id = ID, rev = 1, name = "Tailoring 1-150", kind = "leveling",
+			scope = "perchar", profession = TAILORING, target = 150, steps = {},
+			done = { evaluator = "skill", params = { profession = TAILORING, amount = 150 } },
+			route = {
+				{ type = "rank", spell = 3908, cap = 75 },
+				{ type = "craft", spell = 2387, to = 40, note = "Use the cheap cloth." },
+				{ type = "craft", spell = 2389, to = 75 },
+				{ type = "rank", spell = 3909, cap = 150, level = 10 },
+				{ type = "craft", spell = 2393, to = 100, faction = "H" },
+				{ type = "learn", spell = 2395, item = 2600, faction = "A", label = "Qia, Winterspring" },
+			},
+			recipes = {
+				[2387] = { out = 2575, n = 1, yellow = 40, grey = 80, reagents = { { 2996, 2 } } },
+				[2389] = { out = 2576, n = 1, yellow = 60, grey = 100, reagents = { { 2997, 1 }, { 2320, 1 } } },
+				[2393] = { out = 2577, n = 1, yellow = 90, grey = 120, reagents = { { 2997, 1 } } },
+			},
+			vendor = { 2320 },
+		}
+	end
+
+	-- The ids the client was asked to load: { spells = {...}, items = {...} }.
+	local function lvHarness(over)
+		over = over or {}
+		local mock = dofile("tests/wow_mock.lua")
+		mock.install(); mock.now = NOW
+		_G.TiWDB = nil
+		local game = { rank = 20, max = 75, level = 5, faction = "Alliance", known = {} }
+		_G.UnitName = function() return "Main" end
+		_G.GetRealmName = function() return "Realm" end
+		_G.UnitLevel = function() return game.level end
+		_G.UnitClass = function() return "Mage", "MAGE" end
+		_G.UnitFactionGroup = function() return game.faction end
+		_G.GetNumSavedInstances = nil; _G.C_CurrencyInfo = nil; _G.C_QuestLog = nil
+		_G.GetProfessions = function() return 1 end
+		_G.GetProfessionInfo = function(i)
+			if i ~= 1 then return nil end
+			return "Tailoring", nil, game.rank, game.max, 0, 0, TAILORING
+		end
+		_G.C_SpellBook = { IsSpellKnown = function(spell) return game.known[spell] == true end }
+		local loads = { spells = {}, items = {} }
+		local spellNames = over.noNames and {} or SPELL_NAME
+		local itemNames = over.noNames and {} or ITEM_NAME
+		_G.C_Spell = {
+			GetSpellName = function(id) return spellNames[id] end,
+			GetSpellSubtext = function(id) return over.noNames and nil or SPELL_SUB[id] end,
+			RequestLoadSpellData = function(id) loads.spells[#loads.spells + 1] = id end,
+		}
+		_G.C_Item.GetItemNameByID = function(id) return itemNames[id] end
+		_G.C_Item.RequestLoadItemDataByID = function(id) loads.items[#loads.items + 1] = id end
+		local ns = {}
+		ns.charKey = function() return ME end
+		for _, f in ipairs({
+			"goals/registry.lua", "goals/leveling_plan.lua", "goals/store.lua", "goals/substrate.lua",
+			"goals/offline.lua", "goals/season.lua", "goals/engine.lua", "goals/evaluators/skill.lua",
+			"goals/evaluators/item.lua", "goals/leveling_reader.lua", "goals/presenter.lua",
+		}) do
+			assert(loadfile(f))("TiW", ns)
+		end
+		mock.fireEvent("ADDON_LOADED", "TiW")
+		return ns, mock, game, loads
+	end
+
+	-- Installs the goal, pins it, starts the engine and lets the first pass plan it.
+	local function start(ns, mock, goal)
+		assert.equal("installed", ns.Goals.Store.install(goal or levelingGoal()))
+		ns.Goals.Store.setPinned(ID, true)
+		ns.Goals.Engine.Start()
+		mock.advance(1)
+	end
+	local function settle(ns, mock) mock.advance(ns.Goals.Engine.DEBOUNCE) end
+	local function vmOf(ns) return ns.Goals.Engine.levelingView(ID) end
+	local function pinned(ns) return ns.Goals.Presenter.levelingPinned(vmOf(ns)) end
+	local function detail(ns) return ns.Goals.Presenter.levelingDetail(vmOf(ns)) end
+
+	after_each(function()
+		_G.TiWDB = nil
+		_G.GetProfessions = nil; _G.GetProfessionInfo = nil
+		_G.C_SpellBook = nil; _G.C_Spell = nil; _G.UnitFactionGroup = nil
+	end)
+
+	describe("Presenter.levelingPinned (criteria 17, 17a)", function()
+		it("holds the header and the current entry only: no done entry, no waiting entry, no note, no materials", function()
+			local ns, mock = lvHarness()
+			start(ns, mock)
+			local p = pinned(ns)
+			assert.same({ name = "Tailoring 1-150", skill = 20, target = 150 }, p.header)
+			-- entry 1 (rank 75) is done, entry 2 is current, 3 and 4 wait: only entry 2 shows
+			assert.equal("Linen Belt to 40", p.current.text)
+			assert.is_nil(p.entries)
+			assert.is_nil(p.materials)
+			assert.is_nil(p.current.note)
+			local keys = {}
+			for k in pairs(p) do keys[#keys + 1] = k end
+			table.sort(keys)
+			assert.same({ "current", "header" }, keys)
+		end)
+
+		it("the current craft line says about N more crafts and lists the reagents missing from the bags", function()
+			local ns, mock = lvHarness()
+			mock.bags[0] = { { itemID = 2996, stackCount = 10 } }
+			start(ns, mock)
+			local c = pinned(ns).current
+			assert.equal("about 20 more crafts", c.crafts)
+			-- 20 crafts x 2 Linen Cloth = 40, 10 held
+			assert.equal("missing: 30 Linen Cloth", c.missingText)
+		end)
+
+		it("names every missing reagent, in recipe order, and none when the bags hold enough", function()
+			local ns, mock, game = lvHarness()
+			game.rank = 41                    -- entry 3 is current: 2997 and 2320, one of each per craft
+			start(ns, mock)
+			local c = pinned(ns).current
+			local n = vmOf(ns).entries[3].crafts
+			assert.equal("Linen Cloak to 75", c.text)
+			assert.equal("about " .. n .. " more crafts", c.crafts)
+			assert.equal("missing: " .. n .. " Wool Cloth, " .. n .. " Coarse Thread", c.missingText)
+			mock.bags[0] = { { itemID = 2997, stackCount = 40 }, { itemID = 2320, stackCount = 40 } }
+			mock.fireEvent("BAG_UPDATE_DELAYED")
+			settle(ns, mock)
+			assert.is_nil(pinned(ns).current.missingText)
+		end)
+
+		it("says one more craft in the singular, and always says about", function()
+			local ns, mock, game = lvHarness()
+			game.rank = 39
+			start(ns, mock)
+			assert.equal("about 1 more craft", pinned(ns).current.crafts)
+		end)
+
+		it("a rank entry reads Learn <rank> <profession>, with no craft count", function()
+			local ns, mock, game = lvHarness()
+			game.rank, game.max = 75, 75
+			game.known[2395] = true
+			start(ns, mock)
+			local p = pinned(ns)
+			assert.equal(4, vmOf(ns).current)
+			assert.equal("Learn Journeyman Tailoring", p.current.text)
+			assert.is_nil(p.current.crafts)
+			assert.is_nil(p.current.missingText)
+		end)
+
+		it("a rank entry above the character's level shows needs level N", function()
+			local ns, mock, game = lvHarness()
+			game.rank, game.max = 75, 75
+			start(ns, mock)
+			local c = pinned(ns).current
+			assert.equal(10, c.needsLevel)
+			assert.equal("needs level 10", c.levelText)
+		end)
+
+		it("a label replaces the generated text", function()
+			local ns, mock, game = lvHarness()
+			game.rank, game.max = 75, 150
+			start(ns, mock)
+			assert.equal(6, vmOf(ns).current)
+			assert.equal("Qia, Winterspring", pinned(ns).current.text)
+		end)
+
+		it("a learn entry without a label reads Learn <recipe>", function()
+			local ns, mock, game = lvHarness()
+			game.rank, game.max = 75, 150
+			local goal = levelingGoal()
+			goal.route[6].label = nil
+			start(ns, mock, goal)
+			assert.equal("Learn Silk Hood", pinned(ns).current.text)
+		end)
+
+		it("complete_goal_pins_header_only", function()
+			local ns, mock, game = lvHarness()
+			game.rank, game.max = 150, 150
+			start(ns, mock)
+			assert.is_true(vmOf(ns).complete)
+			local p = pinned(ns)
+			assert.same({ name = "Tailoring 1-150", skill = 150, target = 150 }, p.header)
+			assert.is_nil(p.current)
+		end)
+
+		it("a name the client has not cached reads as a placeholder, and the load is requested", function()
+			local ns, mock, _, loads = lvHarness({ noNames = true })
+			start(ns, mock)
+			assert.equal("spell 2387 to 40", pinned(ns).current.text)
+			assert.truthy(#loads.spells > 0)
+			assert.equal(2387, loads.spells[1])
+			assert.truthy(pinned(ns).current.missingText:find("item 2996", 1, true))
+			assert.truthy(#loads.items > 0)
+		end)
+
+		it("a rank with no cached subtext reads Learn <profession>", function()
+			local ns, mock, game = lvHarness()
+			game.rank, game.max = 75, 75
+			_G.C_Spell.GetSpellSubtext = function() return "" end
+			start(ns, mock)
+			assert.equal("Learn Tailoring", pinned(ns).current.text)
+		end)
+
+		it("an unplannable goal shows its message and no current entry", function()
+			local ns, mock = lvHarness()
+			local goal = levelingGoal()
+			goal.recipes[2387] = nil
+			start(ns, mock, goal)
+			local p = pinned(ns)
+			assert.is_string(p.error)
+			assert.is_nil(p.current)
+			assert.equal("Tailoring 1-150", p.header.name)
+		end)
+
+		it("returns nil for no view", function()
+			local ns = lvHarness()
+			assert.is_nil(ns.Goals.Presenter.levelingPinned(nil))
+			assert.is_nil(ns.Goals.Presenter.levelingDetail(nil))
+		end)
+	end)
+
+	describe("Presenter.levelingDetail (criteria 18-20)", function()
+		it("lists every visible entry in route order with its mark", function()
+			local ns, mock = lvHarness()
+			start(ns, mock)
+			local d = detail(ns)
+			local marks, texts = {}, {}
+			for i, e in ipairs(d.entries) do marks[i] = e.mark; texts[i] = e.text end
+			-- entry 5 is Horde only and absent
+			assert.same({ "x", ">", " ", " ", " " }, marks)
+			assert.same({ "Learn Apprentice Tailoring", "Linen Belt to 40", "Linen Cloak to 75",
+				"Learn Journeyman Tailoring", "Qia, Winterspring" }, texts)
+			assert.same({ name = "Tailoring 1-150", skill = 20, target = 150 }, d.header)
+		end)
+
+		it("only the current entry carries the craft count and the missing line", function()
+			local ns, mock = lvHarness()
+			start(ns, mock)
+			local d = detail(ns)
+			assert.equal("about 20 more crafts", d.entries[2].crafts)
+			assert.equal("missing in bags: 40 Linen Cloth", d.entries[2].missingText)
+			for _, i in ipairs({ 1, 3, 4, 5 }) do
+				assert.is_nil(d.entries[i].crafts, "entry " .. i)
+				assert.is_nil(d.entries[i].missingText, "entry " .. i)
+			end
+		end)
+
+		it("an entry for the other faction is absent", function()
+			local ns, mock = lvHarness()
+			start(ns, mock)
+			for _, e in ipairs(detail(ns).entries) do
+				assert.is_not.equal("Heavy Gloves to 100", e.text)
+			end
+			assert.equal(5, #detail(ns).entries)
+		end)
+
+		it("rank_entry_below_level_shows_needs_level", function()
+			local ns, mock = lvHarness()
+			start(ns, mock)
+			local rank = detail(ns).entries[4]
+			assert.equal("Learn Journeyman Tailoring", rank.text)
+			assert.equal(10, rank.needsLevel)
+			assert.equal("needs level 10", rank.levelText)
+			assert.is_nil(detail(ns).entries[2].needsLevel)
+		end)
+
+		it("a note sits under its entry, on a done entry too", function()
+			local ns, mock, game = lvHarness()
+			game.rank = 50
+			start(ns, mock)
+			local d = detail(ns)
+			assert.equal("x", d.entries[2].mark)
+			assert.equal("Use the cheap cloth.", d.entries[2].note)
+			assert.is_nil(d.entries[3].note)
+		end)
+
+		it("the materials list gives name, have, need, vendor and covered, from the vm numbers", function()
+			local ns, mock = lvHarness()
+			mock.bags[0] = { { itemID = 2996, stackCount = 50 }, { itemID = 2320, stackCount = 5 } }
+			start(ns, mock)
+			local d = detail(ns)
+			local byName = {}
+			for _, m in ipairs(d.materials) do byName[m.name] = m end
+			local vm = vmOf(ns)
+			local vmByItem = {}
+			for _, m in ipairs(vm.materials) do vmByItem[m.item] = m end
+			assert.equal(#vm.materials, #d.materials)
+			assert.same({ name = "Linen Cloth", item = 2996, have = 50, need = 40, vendor = false, covered = true },
+				byName["Linen Cloth"])
+			assert.equal(vmByItem[2997].need, byName["Wool Cloth"].need)
+			assert.is_false(byName["Wool Cloth"].covered)
+			assert.is_true(byName["Coarse Thread"].vendor)
+			assert.equal(5, byName["Coarse Thread"].have)
+			assert.is_false(byName["Coarse Thread"].covered)
+		end)
+
+		it("the materials list changes when the bags change", function()
+			local ns, mock = lvHarness()
+			start(ns, mock)
+			local function have(name)
+				for _, m in ipairs(detail(ns).materials) do
+					if m.name == name then return m.have, m.covered end
+				end
+			end
+			assert.equal(0, have("Linen Cloth"))
+			mock.bags[0] = { { itemID = 2996, stackCount = 60 } }
+			mock.fireEvent("BAG_UPDATE_DELAYED")
+			settle(ns, mock)
+			local h, covered = have("Linen Cloth")
+			assert.equal(60, h)
+			assert.is_true(covered)
+		end)
+
+		it("a failed craft lowers have and never changes need", function()
+			local ns, mock = lvHarness()
+			mock.bags[0] = { { itemID = 2996, stackCount = 50 } }
+			start(ns, mock)
+			local function linen()
+				for _, m in ipairs(detail(ns).materials) do if m.name == "Linen Cloth" then return m end end
+			end
+			local before = linen()
+			mock.bags[0] = { { itemID = 2996, stackCount = 48 } }
+			mock.fireEvent("BAG_UPDATE_DELAYED")
+			settle(ns, mock)
+			assert.equal(before.need, linen().need)
+			assert.equal(48, linen().have)
+		end)
+
+		it("a complete goal still lists every entry, all done", function()
+			local ns, mock, game = lvHarness()
+			game.rank, game.max = 150, 150
+			game.known[2395] = true
+			start(ns, mock)
+			local d = detail(ns)
+			assert.is_true(#d.entries > 0)
+			assert.same({}, d.materials)
+		end)
+
+		it("an unplannable goal shows its message and no list", function()
+			local ns, mock = lvHarness()
+			local goal = levelingGoal()
+			goal.recipes[2389] = nil
+			start(ns, mock, goal)
+			local d = detail(ns)
+			assert.is_string(d.error)
+			assert.same({}, d.entries)
+			assert.same({}, d.materials)
+		end)
+	end)
+
+	describe("the goal entries the panels read", function()
+		it("Presenter.pinned hangs the pinned shape on the entry, with the skill as the header count", function()
+			local ns, mock = lvHarness()
+			start(ns, mock)
+			local g = ns.Goals.Presenter.pinned({}).goals[1]
+			assert.equal(ID, g.id)
+			assert.same({}, g.steps)
+			assert.equal("Linen Belt to 40", g.leveling.current.text)
+			assert.is_nil(g.leveling.entries)
+			assert.equal(20, g.progress)
+			assert.equal(150, g.max)
+			assert.equal("partial", g.state)
+			assert.is_nil(g.nextAlt)
+		end)
+
+		it("Presenter.library hangs the detail shape", function()
+			local ns, mock = lvHarness()
+			start(ns, mock)
+			local lib = ns.Goals.Presenter.library({})
+			assert.equal(5, #lib.pinned[1].leveling.entries)
+			assert.is_nil(lib.pinned[1].leveling.current)
+		end)
+
+		it("a goal without kind has no leveling field", function()
+			local ns = lvHarness()
+			ns.Goals.Store.install(gCrests()); ns.Goals.Store.setPinned("g:crests", true)
+			local g = ns.Goals.Presenter.pinned({ row("g:crests", 1, "Cap", { done = false }) }).goals[1]
+			assert.is_nil(g.leveling)
+		end)
+
+		it("the last content stays while the engine has no view (just after an activation change)", function()
+			local ns, mock = lvHarness()
+			start(ns, mock)
+			local first = ns.Goals.Presenter.pinned({}).goals[1].leveling
+			ns.Goals.Engine.Start()          -- clears the views; the next pass replans after the debounce
+			assert.is_nil(vmOf(ns))
+			local during = ns.Goals.Presenter.pinned({}).goals[1].leveling
+			assert.same(first, during)
+			assert.equal(ID, ns.Goals.Presenter.library({}).pinned[1].id)
+			assert.equal(5, #ns.Goals.Presenter.library({}).pinned[1].leveling.entries)
+			mock.advance(1)
+			assert.is_table(vmOf(ns))
+		end)
+
+		it("before any plan exists the entry says so and holds the header from the goal", function()
+			local ns = lvHarness()
+			assert.equal("installed", ns.Goals.Store.install(levelingGoal()))
+			ns.Goals.Store.setPinned(ID, true)
+			local g = ns.Goals.Presenter.pinned({}).goals[1]
+			assert.is_true(g.leveling.notPlanned)
+			assert.equal("Tailoring 1-150", g.leveling.header.name)
+			assert.equal(150, g.leveling.header.target)
+			assert.is_nil(g.leveling.current)
+		end)
+	end)
+end)

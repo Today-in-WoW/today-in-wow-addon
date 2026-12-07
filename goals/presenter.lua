@@ -251,6 +251,8 @@ end
 -- an active checklist under a 1/1 header. nextAlt is added by the caller.
 local function goalEntry(goal, rows, goalDone)
 	local agg = aggregate(effectiveResults(goal.id, rows), currentEligible(goal), goalDone)
+	-- A leveling goal has no steps: its count is the skill (143 / 300), as in the matrix.
+	if goal.kind == "leveling" then agg = withDoneProgress(agg, goalLevelResult(goal)) end
 	local ignored = ns.Goals.Store.ignoredSet(goal.id)
 	local steps = {}
 	for i = 1, #(rows or {}) do
@@ -275,6 +277,182 @@ local function goalEntry(goal, rows, goalDone)
 		steps = steps,
 		allHidden = allHidden(rows),   -- §3a: every step showif-hidden right now
 	}
+end
+
+-- ---------------------------------------------------------------------------
+-- Leveling goals (profession leveling D8). A leveling goal has no steps, so the
+-- two surfaces draw from Engine.levelingView instead of the flat rows:
+--   Presenter.levelingPinned(vm) → { header, current? }       the pinned section
+--   Presenter.levelingDetail(vm) → { header, materials, entries }   the /tiw window
+-- Both return nil for no view, and { header, error } for a goal that cannot be
+-- planned. Every number is the vm's own: a failed craft lowers `have` and raises
+-- `missing` in the plan, and nothing here recomputes it.
+--
+-- Names come from the client, never from the goal: spell names and rank subtext
+-- (C_Spell.GetSpellName, GetSpellSubtext; SpellDocumentation, fdid 4637244) and item
+-- names (C_Item.GetItemNameByID; ItemDocumentation, fdid 4637136). Data the client
+-- has not cached reads nil; it shows as "spell 123" / "item 456", is requested once
+-- (RequestLoadSpellData, RequestLoadItemDataByID), and the UI redraws when
+-- SPELL_DATA_LOAD_RESULT / GET_ITEM_INFO_RECEIVED fires. Every rank spell is named
+-- "Tailoring", so a rank entry takes its rank name from the spell's subtext.
+-- ---------------------------------------------------------------------------
+
+local requestedSpells, requestedItems = {}, {}   -- asked once each: a name that never comes must not loop
+
+local function requestSpell(id)
+	if requestedSpells[id] then return end
+	requestedSpells[id] = true
+	local S = C_Spell
+	if S and S.RequestLoadSpellData then S.RequestLoadSpellData(id) end
+end
+
+-- Did a leveling display ask the client to load this spell? The UI redraws on the load
+-- events of those spells only.
+function Presenter.spellRequested(id)
+	return requestedSpells[id] == true
+end
+
+local function spellName(id)
+	local S = C_Spell
+	local name = S and S.GetSpellName and S.GetSpellName(id)
+	if type(name) == "string" and name ~= "" then return name end
+	requestSpell(id)
+	return nil
+end
+
+-- The rank name of a profession spell ("Journeyman"); nil while it is not cached.
+local function spellRank(id)
+	local S = C_Spell
+	local sub = S and S.GetSpellSubtext and S.GetSpellSubtext(id)
+	if type(sub) == "string" and sub ~= "" then return sub end
+	requestSpell(id)
+	return nil
+end
+
+local function itemName(id)
+	local CI = C_Item
+	local name
+	if CI and CI.GetItemNameByID then name = CI.GetItemNameByID(id)
+	elseif CI and CI.GetItemInfo then name = CI.GetItemInfo(id) end
+	if type(name) == "string" and name ~= "" then return name end
+	if not requestedItems[id] then
+		requestedItems[id] = true
+		if CI and CI.RequestLoadItemDataByID then CI.RequestLoadItemDataByID(id) end
+	end
+	return nil
+end
+
+local function spellLabel(id) return spellName(id) or ("spell " .. tostring(id)) end
+local function itemLabel(id) return itemName(id) or ("item " .. tostring(id)) end
+
+-- The view model carries no `to`; the route entry in the Store has it (index is 1-based into it).
+local function routeEntry(vm, index)
+	local rec = ns.Goals.Store.get(vm.goalId)
+	return rec and rec.goal.route and rec.goal.route[index]
+end
+
+local function levelingHeader(vm)
+	local rec = ns.Goals.Store.get(vm.goalId)
+	return { name = rec and rec.goal.name or vm.goalId, skill = vm.skill, target = vm.target }
+end
+
+-- The entry's line: a label replaces the generated text.
+--   rank  → "Learn Journeyman Tailoring"   craft → "Linen Belt to 40"   learn → "Learn Silk Hood"
+local function entryText(vm, e)
+	if type(e.label) == "string" and e.label ~= "" then return e.label end
+	if e.type == "rank" then
+		local rank = spellRank(e.spell)
+		return "Learn " .. (rank and (rank .. " ") or "") .. spellLabel(e.spell)
+	elseif e.type == "learn" then
+		return "Learn " .. spellLabel(e.spell)
+	end
+	local to = (routeEntry(vm, e.index) or {}).to
+	return spellLabel(e.spell) .. (to and (" to " .. tostring(to)) or "")
+end
+
+-- The craft count is an estimate, so it always says "about".
+local function craftsText(e)
+	local n = e.type == "craft" and e.crafts
+	if type(n) ~= "number" or n <= 0 then return nil end
+	return "about " .. n .. (n == 1 and " more craft" or " more crafts")
+end
+
+local function missingText(prefix, missing)
+	if not missing or #missing == 0 then return nil end
+	local parts = {}
+	for _, m in ipairs(missing) do parts[#parts + 1] = m.count .. " " .. itemLabel(m.item) end
+	return prefix .. table.concat(parts, ", ")
+end
+
+local function levelText(e)
+	return e.needsLevel and ("needs level " .. e.needsLevel) or nil
+end
+
+-- The pinned section: the header and the entry that is current now, nothing else.
+function Presenter.levelingPinned(vm)
+	if not vm then return nil end
+	local out = { header = levelingHeader(vm) }
+	if vm.error then out.error = vm.error; return out end
+	if vm.complete then return out end
+	for _, e in ipairs(vm.entries) do
+		if e.index == vm.current then
+			out.current = { text = entryText(vm, e), crafts = craftsText(e),
+			                missingText = missingText("missing: ", e.missing),
+			                needsLevel = e.needsLevel, levelText = levelText(e) }
+			break
+		end
+	end
+	return out
+end
+
+local MARK = { done = "x", current = ">" }
+
+-- The /tiw window: the materials list, then every visible entry marked done, current or waiting.
+function Presenter.levelingDetail(vm)
+	if not vm then return nil end
+	local out = { header = levelingHeader(vm), materials = {}, entries = {} }
+	if vm.error then out.error = vm.error; return out end
+	for _, m in ipairs(vm.materials) do
+		out.materials[#out.materials + 1] = { name = itemLabel(m.item), item = m.item, have = m.have,
+			need = m.need, vendor = m.vendor == true, covered = m.have >= m.need }
+	end
+	for _, e in ipairs(vm.entries) do
+		out.entries[#out.entries + 1] = { index = e.index, mark = MARK[e.state] or " ",
+			text = entryText(vm, e), note = e.note,
+			crafts = e.state == "current" and craftsText(e) or nil,
+			missingText = missingText("missing in bags: ", e.missing),
+			needsLevel = e.needsLevel, levelText = levelText(e) }
+	end
+	return out
+end
+
+-- The last view the engine gave, per goal. The engine has no view for about a
+-- debounce after every activation change; the panel keeps what it drew until the
+-- next plan arrives. An inactive goal has no plan to keep.
+local lastLevelingView = {}
+
+local function levelingViewFor(rec)
+	local id = rec.goal.id
+	local Engine = ns.Goals.Engine
+	local vm = Engine and Engine.levelingView and Engine.levelingView(id)
+	if vm then lastLevelingView[id] = vm; return vm end
+	return rec.state.active and lastLevelingView[id] or nil
+end
+
+-- Hang the surface's leveling content on a goal entry (nothing for a goal without kind).
+-- surface: "pinned" or "detail".
+local function withLeveling(entry, rec, surface)
+	local goal = rec.goal
+	if goal.kind ~= "leveling" then return entry end
+	local vm = levelingViewFor(rec)
+	if not vm then
+		entry.leveling = { header = { name = goal.name, target = goal.target }, notPlanned = true }
+	elseif surface == "pinned" then
+		entry.leveling = Presenter.levelingPinned(vm)
+	else
+		entry.leveling = Presenter.levelingDetail(vm)
+	end
+	return entry
 end
 
 -- First OTHER known character assigned, eligible, and not yet done for a perchar
@@ -354,7 +532,11 @@ function Presenter.pinned(flatVM)
 			local goal = rec.goal
 			local goalDone = goalLevelDone(goal)
 			local entry = goalEntry(goal, byId[goal.id], goalDone)
-			entry.nextAlt = nextAltFor(goal, rec.state, goalDone, current)
+			withLeveling(entry, rec, "pinned")
+			-- A leveling goal shows its header and current entry only: no alt hint.
+			if goal.kind ~= "leveling" then
+				entry.nextAlt = nextAltFor(goal, rec.state, goalDone, current)
+			end
 			local doneHere = hideGoals and entry.state == "done"
 			-- done here + nobody else needs it -> hidden; done here + an alt needs it
 			-- -> kept but demoted to the bottom (store order is untouched).
@@ -383,7 +565,8 @@ function Presenter.library(flatVM)
 	local function section(recs)
 		local list = {}
 		for _, rec in ipairs(recs) do
-			list[#list + 1] = goalEntry(rec.goal, byId[rec.goal.id], goalLevelDone(rec.goal))
+			list[#list + 1] = withLeveling(
+				goalEntry(rec.goal, byId[rec.goal.id], goalLevelDone(rec.goal)), rec, "detail")
 		end
 		return list
 	end

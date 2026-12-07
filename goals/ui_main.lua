@@ -899,6 +899,139 @@ local function configCharRow(fr, c, y, width)
 end
 
 -- ---------------------------------------------------------------------------
+-- A leveling goal's body in the detail panel (profession leveling D8): the skill, the
+-- materials list ("have / need", "(vendor)" for what a vendor sells) and the whole
+-- route, each entry marked [x] done, [>] current or [ ] waiting, with its craft count,
+-- missing reagents and note under it. The text and numbers come from
+-- Presenter.levelingDetail; this builds rows from them.
+-- ---------------------------------------------------------------------------
+local LV_MARK_W = 28    -- width of the [x] column
+local LV_SUB_X = 10     -- indent of the lines under an entry
+
+local function newLevelingRow(parent)
+	local fr = CreateFrame("Frame", nil, parent)
+	fr.mark = fr:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	fr.mark:SetPoint("TOPLEFT", 0, -1)
+	fr.text = fr:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	fr.text:SetJustifyH("LEFT"); fr.text:SetWordWrap(true)
+	fr.right = fr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	fr.right:SetPoint("TOPRIGHT", -2, -2); fr.right:SetJustifyH("RIGHT")
+	fr.sub = fr:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+	fr.sub:SetJustifyH("LEFT"); fr.sub:SetWordWrap(true)
+	-- A material shows its item tooltip on hover.
+	fr:SetScript("OnEnter", function(self)
+		if not self.item then return end
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		if ns.Goals.Links then ns.Goals.Links.setTooltip(GameTooltip, "[item=" .. self.item .. "]") end
+		GameTooltip:Show()
+	end)
+	fr:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	return fr
+end
+
+local function setFontSize(fs, size)
+	local file, _, flags = fs:GetFont()
+	fs:SetFont(file, size, flags)
+end
+
+local function setLinked(fr, fs, str)
+	if ns.Goals.Links then ns.Goals.Links.render(fr, fs, str) else fs:SetText(str) end
+end
+
+-- Fill one row from its spec { mark?, text, right?, sub?, color, item?, entry?, gap? };
+-- returns the height it takes (a spec with `gap` starts with some space above it).
+local function configLevelingRow(fr, spec, y, width, size)
+	for _, fs in ipairs({ fr.mark, fr.text }) do setFontSize(fs, size) end
+	setFontSize(fr.right, size - 1); setFontSize(fr.sub, size - 1)
+	local c = spec.color
+	local top = spec.gap and 10 or 0
+	local indent = spec.mark and LV_MARK_W or 0
+
+	fr.mark:ClearAllPoints(); fr.mark:SetPoint("TOPLEFT", 0, -1 - top)
+	fr.mark:SetText(spec.mark or ""); fr.mark:SetTextColor(c[1], c[2], c[3])
+	fr.right:ClearAllPoints(); fr.right:SetPoint("TOPRIGHT", -2, -2 - top)
+	fr.right:SetText(spec.right or ""); fr.right:SetTextColor(c[1], c[2], c[3])
+	local rightW = spec.right and (math.ceil(fr.right:GetStringWidth()) + 8) or 0
+
+	fr.text:ClearAllPoints(); fr.text:SetPoint("TOPLEFT", indent, -1 - top)
+	fr.text:SetWidth(width - indent - rightW)
+	setLinked(fr, fr.text, spec.text)
+	fr.text:SetTextColor(c[1], c[2], c[3])
+	local h = top + math.max(size + 6, math.ceil(fr.text:GetStringHeight()) + 2)
+
+	if spec.sub then
+		fr.sub:ClearAllPoints(); fr.sub:SetPoint("TOPLEFT", fr.text, "BOTTOMLEFT", LV_SUB_X, -2)
+		fr.sub:SetWidth(width - indent - LV_SUB_X)
+		setLinked(fr, fr.sub, spec.sub)
+		fr.sub:Show()
+		h = h + math.ceil(fr.sub:GetStringHeight()) + 4
+	else
+		fr.sub:Hide()
+	end
+
+	-- Task 13: the Craft button of the current craft entry anchors to this row
+	-- (fr.currentEntry is the presenter's entry; nil on every other row).
+	fr.currentEntry = spec.entry
+	fr.item = spec.item
+	fr:EnableMouse(spec.item ~= nil)
+	fr:ClearAllPoints(); fr:SetPoint("TOPLEFT", 0, y)
+	fr:SetSize(width, h)
+	fr:Show()
+	return h
+end
+
+-- The row specs of Presenter.levelingDetail's table (or of its error / not-planned stub).
+local function levelingRowSpecs(lv)
+	if lv.error then
+		return { { text = "Cannot plan this route: " .. tostring(lv.error), color = AMBER } }
+	end
+	if lv.notPlanned then
+		return { { text = "Planning the route...", color = SUBTLE } }
+	end
+	local specs = {}
+	specs[#specs + 1] = { text = "Skill " .. tostring(lv.header.skill or "?") .. " / " .. tostring(lv.header.target),
+		color = GOLD }
+	if #lv.materials > 0 then
+		specs[#specs + 1] = { text = "Materials for the rest of the route", right = "have / need",
+			color = LABEL, gap = true }
+		for _, m in ipairs(lv.materials) do
+			specs[#specs + 1] = { text = m.name .. (m.vendor and "  (vendor)" or ""),
+				right = m.have .. " / " .. m.need, color = m.covered and GREEN or WHITE, item = m.item }
+		end
+	end
+	specs[#specs + 1] = { text = "Route", color = LABEL, gap = true }
+	for _, e in ipairs(lv.entries) do
+		local right = {}
+		if e.crafts then right[#right + 1] = e.crafts end
+		if e.levelText then right[#right + 1] = e.levelText end
+		local sub = {}
+		if e.missingText then sub[#sub + 1] = "|cffffbd42" .. e.missingText .. "|r" end
+		if e.note and e.note ~= "" then sub[#sub + 1] = "note: " .. e.note end
+		specs[#specs + 1] = {
+			mark = "[" .. e.mark .. "]", text = e.text,
+			right = #right > 0 and table.concat(right, "  ") or nil,
+			sub = #sub > 0 and table.concat(sub, "\n") or nil,
+			color = e.mark == "x" and GREY or (e.mark == ">" and WHITE or { 0.62, 0.62, 0.64 }),
+			entry = e.mark == ">" and e or nil,
+		}
+	end
+	return specs
+end
+
+-- Lay the leveling rows into the detail scroll child from y; returns the new y.
+local function layoutLeveling(G, sc, lv, y, width, size)
+	local n = 0
+	for _, spec in ipairs(levelingRowSpecs(lv)) do
+		n = n + 1
+		local fr = G.lvRows[n]
+		if not fr then fr = newLevelingRow(sc); G.lvRows[n] = fr end
+		y = y - configLevelingRow(fr, spec, y, width, size) - 2
+	end
+	for i = n + 1, #G.lvRows do G.lvRows[i]:Hide() end
+	return y
+end
+
+-- ---------------------------------------------------------------------------
 -- Right-hand detail panel.
 -- ---------------------------------------------------------------------------
 local FOOT_H = 28       -- footer row: Export + Remove
@@ -979,23 +1112,30 @@ function renderDetail(entry)
 		G.dDesc:Hide()
 	end
 
-	G.dStepsLabel:ClearAllPoints(); G.dStepsLabel:SetPoint("TOPLEFT", 0, y)
-	G.dStepsLabel:Show()
-	y = y - 20
-
-	local firstIncompleteSeen = false
 	local n = 0
-	for _, step in ipairs(entry.steps) do
-		n = n + 1
-		local fr = G.steps[n]
-		if not fr then fr = newStepRow(sc); G.steps[n] = fr end
-		fr:Show()
-		fr.goalId = entry.id
-		local done = step.result and step.result.done
-		-- Excluded steps never claim the "active" (next-up) highlight.
-		local active = (not done) and (not step.ignored) and (not firstIncompleteSeen)
-		if active then firstIncompleteSeen = true end
-		y = y - configStep(fr, step, y, width, size, active) - 4
+	if entry.leveling then
+		-- A leveling goal has no steps: its route and materials take their place.
+		G.dStepsLabel:Hide()
+		y = layoutLeveling(G, sc, entry.leveling, y, width, size)
+	else
+		for i = 1, #G.lvRows do G.lvRows[i]:Hide() end
+		G.dStepsLabel:ClearAllPoints(); G.dStepsLabel:SetPoint("TOPLEFT", 0, y)
+		G.dStepsLabel:Show()
+		y = y - 20
+
+		local firstIncompleteSeen = false
+		for _, step in ipairs(entry.steps) do
+			n = n + 1
+			local fr = G.steps[n]
+			if not fr then fr = newStepRow(sc); G.steps[n] = fr end
+			fr:Show()
+			fr.goalId = entry.id
+			local done = step.result and step.result.done
+			-- Excluded steps never claim the "active" (next-up) highlight.
+			local active = (not done) and (not step.ignored) and (not firstIncompleteSeen)
+			if active then firstIncompleteSeen = true end
+			y = y - configStep(fr, step, y, width, size, active) - 4
+		end
 	end
 	for i = n + 1, #G.steps do G.steps[i]:Hide() end
 
@@ -2260,6 +2400,7 @@ local function buildGoalsTab(pane)
 	G.dCharsLabel:Hide()
 
 	G.steps = {}
+	G.lvRows = {}   -- a leveling goal's rows (layoutLeveling)
 	G.charRows = {}
 
 	G.dHint = detail:CreateFontString(nil, "OVERLAY", "GameFontDisable")
