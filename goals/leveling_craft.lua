@@ -8,7 +8,10 @@ ns.Goals = ns.Goals or {}
 -- One press crafts the current recipe as many times as the bags allow, up to the
 -- planned count. The addon stops the run when the plan says the entry is done, so
 -- no material goes to a craft the route does not need. The window must be open to
--- craft; with it closed the press opens it and the next press crafts.
+-- craft; with it closed the press opens it and the next press crafts (CraftRecipe with the
+-- window closed returns without an error and crafts nothing: checked in game 2026-12-07).
+-- On a learn or rank entry the button shows only while a trainer window lists it: then it
+-- reads Learn and buys the service (BuyTrainerService).
 --
 -- Pure rules (no frame, readable from a view model):
 --   info(vm)               { state, entry, count, spell, openSpell?, why? } or nil
@@ -62,7 +65,9 @@ local TICK = 0.1
 
 local run                   -- { goalId, index, expires } while a press of ours may still be crafting
 local craftRefused = false  -- the game refused the call: the button only opens the window
+local learnRefused = false  -- the game refused BuyTrainerService: no Learn button from now on
 local spellCache = {}       -- skill line -> the spell that opens its window (cleared on SPELLS_CHANGED)
+local trainer               -- while a trainer window is open: its services, { { name, type, sub }, ... }
 
 -- A run ends on: the plan says its entry is done, the window closes, combat starts, or this time
 -- bound. It does NOT end when the game's cast queue looks empty: that reading can be 0 between two
@@ -75,14 +80,54 @@ LevelingCraft.RUN_SLACK = 30
 -- Pure rules
 -- ---------------------------------------------------------------------------
 
--- The entry the button is for: the current entry of a planned goal, when it is a craft.
-local function craftEntry(vm)
+-- The current entry of a planned goal, or nil.
+local function currentEntry(vm)
 	if not vm or vm.error or vm.complete or not vm.current then return nil end
-	if vm.profession == ENCHANTING then return nil end
 	for _, entry in ipairs(vm.entries or {}) do
 		if entry.index == vm.current then
-			if entry.type == "craft" and entry.state == "current" then return entry end
-			return nil
+			return entry.state == "current" and entry or nil
+		end
+	end
+	return nil
+end
+
+-- The entry the craft button is for: the current entry, when it is a craft.
+local function craftEntry(vm)
+	if not vm or vm.profession == ENCHANTING then return nil end
+	local entry = currentEntry(vm)
+	return entry and entry.type == "craft" and entry or nil
+end
+
+local function spellName(id)
+	return C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(id) or nil
+end
+
+-- The trainer's services, read when its window opens or updates (GetTrainerServiceInfo returns
+-- name, serviceType, texture, reqLevel, serviceSubText, category; Forever Blizzard_TrainerUI.lua,
+-- fdid 8124439). The list follows the window's own type filter.
+local function readTrainer()
+	local services = {}
+	local n = GetNumTrainerServices and GetNumTrainerServices() or 0
+	for i = 1, n do
+		local name, serviceType, _, _, sub = GetTrainerServiceInfo(i)
+		if name then services[#services + 1] = { index = i, name = name, type = serviceType, sub = sub } end
+	end
+	return services
+end
+
+-- The open trainer's service for a learn or rank entry, or nil. A learn entry is the recipe's
+-- own name. A rank entry is its profession spell's name with the rank as subtext ("Tailoring",
+-- "Journeyman"), or both in the name ("Journeyman Tailoring").
+local function trainerService(entry)
+	if not trainer or not (entry.type == "learn" or entry.type == "rank") then return nil end
+	local name = spellName(entry.spell)
+	if not name then return nil end
+	local rank = entry.type == "rank" and C_Spell.GetSpellSubtext and C_Spell.GetSpellSubtext(entry.spell) or nil
+	if entry.type == "rank" and not rank then return nil end
+	for _, s in ipairs(trainer) do
+		if entry.type == "learn" and s.name == name then return s end
+		if entry.type == "rank" and ((s.name == name and s.sub == rank) or s.name == rank .. " " .. name) then
+			return s
 		end
 	end
 	return nil
@@ -205,7 +250,21 @@ end
 --   "craft"     the window shows the profession and the bags hold one craft: a press crafts
 --   "open"      anything else: a press opens the window (or, when the client does not let an
 --               addon start a craft, it is all the button does)
+--   "learn"     a learn or rank entry, and the open trainer lists it as available: a press buys it
+--               (the same entry it lists as not available yet is "disabled", why = "trainer")
 function LevelingCraft.info(vm)
+	local current = currentEntry(vm)
+	if current and (current.type == "learn" or current.type == "rank") then
+		local service = not learnRefused and trainerService(current)
+		if not service or service.type == "used" then return nil end
+		local info = { entry = current, spell = current.spell, service = service.index }
+		if service.type == "available" then
+			info.state = "learn"
+		else
+			info.state, info.why = "disabled", "trainer"
+		end
+		return info
+	end
 	local entry = craftEntry(vm)
 	if not entry then return nil end
 	local info = { entry = entry, spell = entry.spell, count = LevelingCraft.count(vm) }
@@ -234,8 +293,12 @@ end
 -- The tooltip lines of a button, from LevelingCraft.info.
 function LevelingCraft.tooltip(info)
 	if not info then return {} end
-	local name = (C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(info.spell)) or ("spell " .. tostring(info.spell))
-	if info.state == "craft" then
+	local name = spellName(info.spell) or ("spell " .. tostring(info.spell))
+	if info.state == "learn" then
+		return { "Learn " .. name, "From the trainer whose window is open." }
+	elseif info.why == "trainer" then
+		return { "The trainer cannot teach " .. name .. " yet.", "Check the trainer window for what it needs." }
+	elseif info.state == "craft" then
 		return { "Craft " .. info.count .. " x " .. name, "Stops when this step is done." }
 	elseif info.state == "open" then
 		if canStartCraft() then
@@ -258,6 +321,11 @@ end
 -- planned count. Only in state "craft". Returns true when the game took the call.
 function LevelingCraft.press(vm)
 	local info = LevelingCraft.info(vm)
+	if info and info.state == "learn" then
+		local ok, err = pcall(BuyTrainerService, info.service)
+		if not ok then LevelingCraft.refuseLearn(err) end
+		return ok
+	end
 	if not info or info.state ~= "craft" then return false end
 	local ok, err = pcall(C_TradeSkillUI.CraftRecipe, info.spell, info.count)
 	if not ok then
@@ -277,6 +345,14 @@ function LevelingCraft.refuse(reason)
 	craftRefused = true
 	print("|cff66ccff[TiW]|r The game did not let the addon start the craft (" .. tostring(reason)
 		.. "). The Craft button now only opens the profession window.")
+end
+
+-- The game did not let the addon buy a trainer service: no Learn button from now on. Says so once.
+function LevelingCraft.refuseLearn(reason)
+	if learnRefused then return end
+	learnRefused = true
+	print("|cff66ccff[TiW]|r The game did not let the addon learn from the trainer (" .. tostring(reason)
+		.. "). Learn it in the trainer window.")
 end
 
 -- What Esc does to a craft in the client's own UI.
@@ -384,7 +460,7 @@ local function onPostClick(self)
 		self:SetAttribute("type", nil)
 		self:SetAttribute("spell", nil)
 	end
-	if info and info.state == "craft" then
+	if info and (info.state == "craft" or info.state == "learn") then
 		LevelingCraft.press(ns.Goals.Engine.levelingView(self.goalId))
 	end
 end
@@ -460,7 +536,8 @@ local function place(surface, i, target)
 		surface.top = math.max(surface.top or 0, i)
 	end
 	button.goalId = target.goalId
-	button.label:SetText(info.state == "open" and "Open" or "Craft")
+	local learnEntry = info.entry.type ~= "craft"
+	button.label:SetText(info.state == "open" and "Open" or (learnEntry and "Learn") or "Craft")
 	if info.state == "disabled" then
 		button:Disable()
 		button.label:SetTextColor(0.5, 0.5, 0.5)
@@ -533,13 +610,49 @@ local function scheduleRecord()
 	end)
 end
 
+-- A recipe just learned (NEW_RECIPE_LEARNED: recipeID, ...; TradeSkillUIDocumentation, fdid 4637267)
+-- goes into the record of each active leveling route that has a `learn` entry for it, so the step
+-- completes with the profession window closed (a recipe bought at a trainer). Returns true when the
+-- record gained it.
+function LevelingCraft.recordLearned(spell)
+	spell = tonumber(spell)
+	if not spell then return false end
+	local gained = false
+	for _, rec in ipairs(ns.Goals.Store.list()) do
+		local goal = rec.goal
+		if rec.state.active and goal.kind == "leveling" then
+			for _, entry in ipairs(goal.route or {}) do
+				if entry.type == "learn" and tonumber(entry.spell) == spell then
+					gained = ns.Goals.LevelingReader.recordKnown(goal.profession, { spell }) or gained
+					break
+				end
+			end
+		end
+	end
+	return gained
+end
+
 local EVENTS = {
 	"TRADE_SKILL_SHOW", "TRADE_SKILL_CLOSE", "TRADE_SKILL_LIST_UPDATE", "NEW_RECIPE_LEARNED",
 	"SPELLS_CHANGED", "PLAYER_REGEN_DISABLED", "ADDON_ACTION_FORBIDDEN", "ADDON_ACTION_BLOCKED",
+	"TRAINER_SHOW", "TRAINER_UPDATE", "TRAINER_CLOSED",
 }
 
 local function onEvent(_, event, arg1, arg2)
-	if event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_LIST_UPDATE" or event == "NEW_RECIPE_LEARNED" then
+	if event == "NEW_RECIPE_LEARNED" then
+		local ok, err = pcall(LevelingCraft.recordLearned, arg1)
+		if not ok and ns.dbg then ns.dbg("leveling_craft recordLearned failed: " .. tostring(err)) end
+		scheduleRecord()
+	elseif event == "TRAINER_SHOW" or event == "TRAINER_UPDATE" or event == "TRAINER_CLOSED" then
+		if event == "TRAINER_CLOSED" then
+			trainer = nil
+		else
+			local ok, services = pcall(readTrainer)
+			trainer = ok and services or nil
+		end
+		-- The rows keep room for the button only while it exists: lay them out again.
+		if ns.Goals.Engine and ns.Goals.Engine.rerender then ns.Goals.Engine.rerender() end
+	elseif event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_LIST_UPDATE" then
 		scheduleRecord()
 	elseif event == "TRADE_SKILL_CLOSE" then
 		run = nil
@@ -558,6 +671,8 @@ local function onEvent(_, event, arg1, arg2)
 	elseif event == "ADDON_ACTION_FORBIDDEN" or event == "ADDON_ACTION_BLOCKED" then
 		if arg1 == addonName and type(arg2) == "string" and arg2:find("CraftRecipe", 1, true) then
 			LevelingCraft.refuse(arg2)
+		elseif arg1 == addonName and type(arg2) == "string" and arg2:find("BuyTrainerService", 1, true) then
+			LevelingCraft.refuseLearn(arg2)
 		end
 	end
 end

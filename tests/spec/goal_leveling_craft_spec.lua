@@ -507,6 +507,135 @@ describe("Craft button stop rule (criterion 17b)", function()
 	end)
 end)
 
+-- ---------------------------------------------------------------------------
+-- The Learn state: a learn or rank entry at an open trainer (Forever Blizzard_TrainerUI.lua,
+-- fdid 8124439): GetNumTrainerServices(), GetTrainerServiceInfo(i) -> name, serviceType
+-- ("available" | "unavailable" | "used"), texture, reqLevel, serviceSubText, category, and
+-- BuyTrainerService(i). TRAINER_SHOW / TRAINER_UPDATE / TRAINER_CLOSED (TrainerDocumentation,
+-- fdid 4637271).
+-- ---------------------------------------------------------------------------
+
+describe("Learn at a trainer", function()
+	local SPELL_NAME = { [2387] = "Linen Belt", [2389] = "Linen Cloak", [3908] = "Tailoring", [3909] = "Tailoring" }
+	local SPELL_SUB = { [3908] = "Apprentice", [3909] = "Journeyman" }
+
+	-- skill 40: the Linen Belt step is done, the current entry is "learn Linen Cloak".
+	local function learnGoal()
+		return craftGoal({ route = {
+			{ type = "craft", spell = 2387, to = 40 },
+			{ type = "learn", spell = 2389, label = "Tailoring trainer" },
+			{ type = "craft", spell = 2389, to = 75 },
+		} })
+	end
+
+	local function setup(goal)
+		local ns, mock, game = harness()
+		game.rank = 40
+		game.trainer = nil        -- { { name, type, sub }, ... } while a trainer window is open
+		game.bought = {}
+		_G.C_Spell = {
+			GetSpellName = function(id) return SPELL_NAME[id] end,
+			GetSpellSubtext = function(id) return SPELL_SUB[id] end,
+		}
+		_G.GetNumTrainerServices = function() return game.trainer and #game.trainer or 0 end
+		_G.GetTrainerServiceInfo = function(i)
+			local s = game.trainer and game.trainer[i]
+			if not s then return nil end
+			return s.name, s.type, nil, 0, s.sub or "", ""
+		end
+		_G.BuyTrainerService = function(i) game.bought[#game.bought + 1] = i end
+		start(ns, mock, goal or learnGoal())
+		return ns, mock, game
+	end
+
+	local function openTrainer(mock, game, services)
+		game.trainer = services
+		mock.fireEvent("TRAINER_SHOW")
+	end
+
+	after_each(function()
+		_G.TiWDB = nil; _G.C_Spell = nil
+		_G.GetNumTrainerServices = nil; _G.GetTrainerServiceInfo = nil; _G.BuyTrainerService = nil
+	end)
+
+	it("has no button on a learn entry while no trainer window is open", function()
+		local ns = setup()
+		assert.equal(2, view(ns).current)
+		assert.is_nil(ns.Goals.LevelingCraft.state(view(ns)))
+	end)
+
+	it("is `learn` at a trainer that lists the recipe as available, and a press buys that service", function()
+		local ns, mock, game = setup()
+		openTrainer(mock, game, {
+			{ name = "Heavy Gloves", type = "available" },
+			{ name = "Linen Cloak", type = "available" },
+		})
+		assert.equal("learn", ns.Goals.LevelingCraft.state(view(ns)))
+		assert.is_true(ns.Goals.LevelingCraft.press(view(ns)))
+		assert.same({ 2 }, game.bought)
+	end)
+
+	it("is `disabled` when the trainer cannot teach it yet, and has no button when the trainer does not list it", function()
+		local ns, mock, game = setup()
+		openTrainer(mock, game, { { name = "Linen Cloak", type = "unavailable" } })
+		assert.equal("disabled", ns.Goals.LevelingCraft.state(view(ns)))
+		assert.is_false(ns.Goals.LevelingCraft.press(view(ns)))
+		game.trainer = { { name = "Heavy Gloves", type = "available" } }
+		mock.fireEvent("TRAINER_UPDATE")
+		assert.is_nil(ns.Goals.LevelingCraft.state(view(ns)))
+		assert.same({}, game.bought)
+	end)
+
+	it("has no button after the trainer window closes", function()
+		local ns, mock, game = setup()
+		openTrainer(mock, game, { { name = "Linen Cloak", type = "available" } })
+		assert.equal("learn", ns.Goals.LevelingCraft.state(view(ns)))
+		game.trainer = nil
+		mock.fireEvent("TRAINER_CLOSED")
+		assert.is_nil(ns.Goals.LevelingCraft.state(view(ns)))
+	end)
+
+	it("matches a rank entry to the profession's service by its rank, named either way", function()
+		local ns, mock, game = setup(craftGoal({ route = {
+			{ type = "rank", spell = 3909, cap = 150 },
+			{ type = "craft", spell = 2389, to = 100 },
+		} }))
+		game.rank, game.max = 70, 75
+		mock.fireEvent("SKILL_LINES_CHANGED"); settle(ns, mock)
+		assert.equal(1, view(ns).current)
+		openTrainer(mock, game, { { name = "Tailoring", type = "available", sub = "Apprentice" },
+		                          { name = "Tailoring", type = "available", sub = "Journeyman" } })
+		assert.equal("learn", ns.Goals.LevelingCraft.state(view(ns)))
+		ns.Goals.LevelingCraft.press(view(ns))
+		assert.same({ 2 }, game.bought)
+		openTrainer(mock, game, { { name = "Journeyman Tailoring", type = "available" } })
+		assert.equal("learn", ns.Goals.LevelingCraft.state(view(ns)))
+	end)
+
+	it("records a recipe learned from NEW_RECIPE_LEARNED, so the learn step completes with the profession window closed", function()
+		local ns, mock = setup()
+		assert.equal(2, view(ns).current)
+		mock.fireEvent("NEW_RECIPE_LEARNED", 2389)
+		settle(ns, mock)
+		assert.equal(3, view(ns).current)
+	end)
+
+	it("ignores NEW_RECIPE_LEARNED for a spell no active route learns", function()
+		local ns, mock = setup()
+		mock.fireEvent("NEW_RECIPE_LEARNED", 99999)
+		settle(ns, mock)
+		assert.equal(2, view(ns).current)
+	end)
+
+	it("says so once and offers no Learn when the game refuses the call", function()
+		local ns, mock, game = setup()
+		_G.BuyTrainerService = function() error("blocked") end
+		openTrainer(mock, game, { { name = "Linen Cloak", type = "available" } })
+		assert.is_false(ns.Goals.LevelingCraft.press(view(ns)))
+		assert.is_nil(ns.Goals.LevelingCraft.state(view(ns)))
+	end)
+end)
+
 describe("known recipes recorded from the profession window", function()
 	after_each(function() _G.TiWDB = nil end)
 
