@@ -310,6 +310,83 @@ describe("Directions.advance", function()
 	end)
 end)
 
+describe("Directions reached memory", function()
+	local D
+	before_each(function() D = loadDirections() end)
+
+	local function twoSteps()
+		return entryOf({
+			{ index = 1, at = loc(10, 1000, 1000), label = "A" },
+			{ index = 2, at = loc(10, 9000, 9000), label = "B" },
+		})
+	end
+
+	local function routeTo(step, reached)
+		return {
+			goalId = "g1",
+			target = { index = step.index, at = step.at },
+			leg = { { text = step.label, at = step.at } },
+			reached = reached,
+		}
+	end
+
+	it("a reached location is not chosen again while the route lasts", function()
+		local entry = twoSteps()
+		-- Neither step is ever done: a waypoint step is open again as soon as the player walks off.
+		local route = routeTo(entry.steps[1], {})
+		local atA = D.advance(route, goal, entry, {}, here(1, 100, 100), resolve)
+		assert.equal(2, atA.target.index)
+		assert.same({ [1] = true }, atA.reached)
+		-- At B, step A is open and the player is elsewhere, but A was reached: the route ends.
+		assert.is_nil(D.advance(atA, goal, entry, {}, here(1, 900, 900), resolve))
+	end)
+
+	it("advance does not change the reached set of the route it was given", function()
+		local entry = twoSteps()
+		local reached = {}
+		D.advance(routeTo(entry.steps[1], reached), goal, entry, {}, here(1, 100, 100), resolve)
+		assert.same({}, reached)
+	end)
+
+	it("a route without a reached set starts with an empty one", function()
+		local entry = twoSteps()
+		local nextRoute = D.advance(routeTo(entry.steps[1], nil), goal, entry, {}, here(1, 100, 100), resolve)
+		assert.same({ [1] = true }, nextRoute.reached)
+	end)
+
+	it("pickTarget skips a reached step and a reached goal-level at", function()
+		local entry = twoSteps()
+		assert.equal(2, D.pickTarget(goal, entry, {}, here(1, 0, 0), resolve, nil, { [1] = true }).index)
+		assert.is_nil(D.pickTarget(goal, entry, {}, here(1, 0, 0), resolve, nil, { [1] = true, [2] = true }))
+		local atEntry = entryOf({}, loc(20, 4000, 4000))
+		assert.is_nil(D.pickTarget(goal, atEntry, {}, here(1, 0, 0), resolve, nil, { at = true }))
+		assert.is_not_nil(D.pickTarget(goal, atEntry, {}, here(1, 0, 0), resolve, nil, {}))
+	end)
+
+	it("a goal-level route gives way to an open step location", function()
+		local at = loc(20, 4000, 4000)
+		local entry = entryOf({ { index = 1, at = loc(10, 5000, 5000), label = "Step" } }, at)
+		local route = { goalId = "g1", target = { at = at }, leg = D.plan({ at = at }, "Goal One"), reached = {} }
+		local nextRoute = D.advance(route, goal, entry, {}, here(2, 0, 0), resolve)
+		assert.equal(1, nextRoute.target.index)
+		assert.equal("Step", nextRoute.leg[1].text)
+	end)
+
+	it("a goal-level route stays when the open step locations were all reached", function()
+		local at = loc(20, 4000, 4000)
+		local entry = entryOf({ { index = 1, at = loc(10, 5000, 5000) } }, at)
+		local route = { goalId = "g1", target = { at = at }, leg = D.plan({ at = at }, "Goal One"), reached = { [1] = true } }
+		assert.equal(route, D.advance(route, goal, entry, {}, here(2, 0, 0), resolve))
+	end)
+
+	it("a reached goal-level at ends the route", function()
+		local at = loc(20, 4000, 4000)
+		local entry = entryOf({}, at)
+		local route = { goalId = "g1", target = { at = at }, leg = D.plan({ at = at }, "Goal One"), reached = {} }
+		assert.is_nil(D.advance(route, goal, entry, {}, here(2, 400, 400), resolve))
+	end)
+end)
+
 describe("Directions.plan", function()
 	it("returns the destination as the only leg", function()
 		local D = loadDirections()
@@ -368,6 +445,16 @@ local function adapterHarness(opts)
 		return inst, { x = v.x * 1000, y = v.y * 1000 }
 	end
 	_G.C_Map.GetPlayerMapPosition = function() return game.mapPos end
+	-- Map ancestry: 10 continent, 100 and 101 zones, 500 a micro map inside zone 100.
+	game.maps = {
+		[10] = { mapType = 2, parentMapID = 0 },
+		[100] = { mapType = 3, parentMapID = 10 },
+		[101] = { mapType = 3, parentMapID = 10 },
+		[500] = { mapType = 5, parentMapID = 100 },
+	}
+	_G.C_Map.GetMapInfo = function(id) return game.maps[id] end
+	_G.Enum.UIMapType = { Cosmic = 0, World = 1, Continent = 2, Zone = 3, Dungeon = 4, Micro = 5, Orphan = 6 }
+	mock.mapID = 100
 	_G.C_SuperTrack = nil
 	if not opts.noSuperTrack then
 		_G.C_SuperTrack = { SetSuperTrackedUserWaypoint = function(on) game.superTracked = on end }
@@ -883,6 +970,100 @@ describe("DirectionsAdapter", function()
 			game.instanceType, game.instanceID = "raid", 631
 			mock.advance(0.5)
 			assert.equal(2, A.active().target.index)
+		end)
+	end)
+
+	describe("reached memory", function()
+		-- Two waypoint steps that never read done: each is open again once the player walks off.
+		local function twoWaypoints(ns)
+			installGoal(ns, "g1", { { at = loc(10, 1000, 1000), label = "A" }, { at = loc(10, 9000, 9000), label = "B" } })
+		end
+
+		it("two waypoint steps do not loop", function()
+			local ns, mock, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			twoWaypoints(ns)
+			assert.is_true(A.start("g1"))
+			assert.equal(1, A.active().target.index)
+			game.player = { x = 100, y = 100, inst = 1 }
+			mock.advance(0.5)
+			assert.equal(2, A.active().target.index)
+			game.player = { x = 900, y = 900, inst = 1 }
+			mock.advance(0.5)
+			assert.is_nil(A.active())
+			assert.is_nil(game.waypoint)
+			assert.equal(0, liveTimers(mock))
+		end)
+
+		it("the reached memory clears on a zone change", function()
+			local ns, mock, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			twoWaypoints(ns)
+			assert.is_true(A.start("g1"))
+			game.player = { x = 100, y = 100, inst = 1 }
+			mock.advance(0.5)
+			assert.same({ [1] = true }, A.active().reached)
+			game.player = { x = 0, y = 0, inst = 1 }
+			mock.mapID = 101                              -- a new zone map
+			mock.fireEvent("ZONE_CHANGED_NEW_AREA")
+			assert.same({}, A.active().reached)
+			assert.equal(2, A.active().target.index)
+			-- At B, step A may be chosen again: the memory is gone.
+			game.player = { x = 900, y = 900, inst = 1 }
+			mock.advance(0.5)
+			assert.equal(1, A.active().target.index)
+		end)
+
+		it("the reached memory clears on a new route", function()
+			local ns, mock, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			twoWaypoints(ns)
+			assert.is_true(A.start("g1"))
+			game.player = { x = 100, y = 100, inst = 1 }
+			mock.advance(0.5)
+			assert.same({ [1] = true }, A.active().reached)
+			game.player = { x = 0, y = 0, inst = 1 }
+			assert.is_true(A.start("g1"))
+			assert.same({}, A.active().reached)
+			assert.equal(1, A.active().target.index)      -- A is the closest open step again
+		end)
+
+		it("a sub-zone change keeps the reached memory", function()
+			local ns, mock, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			twoWaypoints(ns)
+			assert.is_true(A.start("g1"))
+			game.player = { x = 100, y = 100, inst = 1 }
+			mock.advance(0.5)
+			game.player = { x = 0, y = 0, inst = 1 }
+			-- ZONE_CHANGED and ZONE_CHANGED_INDOORS are sub-zone events: the adapter ignores them.
+			mock.fireEvent("ZONE_CHANGED")
+			mock.fireEvent("ZONE_CHANGED_INDOORS")
+			assert.same({ [1] = true }, A.active().reached)
+			-- A micro map inside the same zone is the same zone map.
+			mock.mapID = 500
+			mock.fireEvent("ZONE_CHANGED_NEW_AREA")
+			assert.same({ [1] = true }, A.active().reached)
+			mock.fireEvent("PLAYER_ENTERING_WORLD")
+			assert.same({ [1] = true }, A.active().reached)
+		end)
+
+		it("a goal-level route gives way to an open step location", function()
+			local ns, mock, game, env = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installGoal(ns, "g1", { { real = true }, { at = loc(10, 5000, 5000), label = "Later" } }, loc(20, 4000, 4000))
+			env.done["g1:2"] = true                         -- no open step has a location: the goal-level at
+			assert.is_true(A.start("g1"))
+			assert.is_nil(A.active().target.index)
+			env.done["g1:2"] = nil                          -- step 2 opens
+			mock.advance(0.5)
+			assert.equal(2, A.active().target.index)
+			assert.equal(0.5, game.waypoint.position.x)
 		end)
 	end)
 

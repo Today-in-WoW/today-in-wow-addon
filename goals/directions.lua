@@ -10,7 +10,12 @@ ns = ns or {}
 --   point   = { inst = <number>, x = <yards>, y = <yards> }
 --   resolve = function(at) -> point | nil   (nil: the client cannot place `at`)
 --   target  = { index = <step index|nil>, at = <at> }   (index nil: goal-level at)
---   route   = { goalId, target, leg }   (leg is the list Directions.plan returns)
+--   route   = { goalId, target, leg, reached }   (leg is the list Directions.plan returns)
+--   reached = { [stepIndex] = true, at = true }   the locations this route has arrived at
+--             (`at` is the goal-level location). Target choice skips them, even when
+--             they are open again: a waypoint step goes not done once the player walks
+--             off, and without this two open locations would loop. The adapter clears
+--             the set on a zone change; a new route starts with an empty one.
 -- ===========================================================================
 
 ns.Goals = ns.Goals or {}
@@ -52,8 +57,24 @@ local function rank(target, here, resolve)
 	return 2, 0
 end
 
-function Directions.pickTarget(goal, entry, unsupported, here, resolve, stepIndex)
-	local open = Directions.openTargets(goal, entry, unsupported)
+local GOAL_KEY = "at"
+
+local function reachedKey(target)
+	return target.index or GOAL_KEY
+end
+
+-- The open targets whose location this route has not reached.
+local function unreachedTargets(goal, entry, unsupported, reached)
+	local targets = {}
+	for _, target in ipairs(Directions.openTargets(goal, entry, unsupported)) do
+		if not (reached and reached[reachedKey(target)]) then targets[#targets + 1] = target end
+	end
+	return targets
+end
+
+-- `reached` is optional: the locations to skip (see the header).
+function Directions.pickTarget(goal, entry, unsupported, here, resolve, stepIndex, reached)
+	local open = unreachedTargets(goal, entry, unsupported, reached)
 	if stepIndex then
 		for _, target in ipairs(open) do
 			if target.index == stepIndex then
@@ -64,7 +85,8 @@ function Directions.pickTarget(goal, entry, unsupported, here, resolve, stepInde
 		return nil
 	end
 	if #open == 0 then
-		if entry.at and not Directions.arrived(entry.at, here, resolve) then
+		if entry.at and not (reached and reached[GOAL_KEY])
+			and not Directions.arrived(entry.at, here, resolve) then
 			return { at = entry.at }
 		end
 		return nil
@@ -92,25 +114,40 @@ function Directions.labelFor(goal, entry, target)
 	end
 end
 
-local function stillOpen(target, goal, entry, unsupported)
-	if target.index == nil then return true end
+-- A step target stays while the step is open. The goal-level target stays only while
+-- no open step has an unreached location (D3 uses the goal-level at last).
+local function stillOpen(target, goal, entry, unsupported, reached)
+	if target.index == nil then
+		return #unreachedTargets(goal, entry, unsupported, reached) == 0
+	end
 	for _, open in ipairs(Directions.openTargets(goal, entry, unsupported)) do
 		if open.index == target.index then return true end
 	end
 	return false
 end
 
+local function withReached(reached, target)
+	local out = {}
+	for key in pairs(reached) do out[key] = true end
+	out[reachedKey(target)] = true
+	return out
+end
+
 function Directions.advance(route, goal, entry, unsupported, here, resolve)
 	local target = route.target
-	if stillOpen(target, goal, entry, unsupported) and not Directions.arrived(target.at, here, resolve) then
+	local reached = route.reached or {}
+	local arrived = Directions.arrived(target.at, here, resolve)
+	if stillOpen(target, goal, entry, unsupported, reached) and not arrived then
 		return route
 	end
-	local nextTarget = Directions.pickTarget(goal, entry, unsupported, here, resolve, nil)
+	if arrived then reached = withReached(reached, target) end
+	local nextTarget = Directions.pickTarget(goal, entry, unsupported, here, resolve, nil, reached)
 	if not nextTarget then return nil end
 	return {
 		goalId = route.goalId,
 		target = nextTarget,
 		leg = Directions.plan(nextTarget, Directions.labelFor(goal, entry, nextTarget)),
+		reached = reached,
 	}
 end
 

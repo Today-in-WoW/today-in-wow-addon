@@ -30,6 +30,8 @@ ns = ns or {}
 --       nil inside an instance. mapID is the instance (continent) id. HereBeDragons
 --       (TomTom libs) shows positionX pairs with the .x of GetWorldPosFromMapPos's
 --       vector and positionY with its .y, so the two compare without a swap.
+--   C_Map.GetMapInfo(uiMapID) -> { mapID, name, mapType, parentMapID, flags } | nothing   (MapDocumentation)
+--   Enum.UIMapType: Cosmic 0, World 1, Continent 2, Zone 3, Dungeon 4, Micro 5, Orphan 6   (MapConstantsDocumentation, fdid 5143629)
 --   GetInstanceInfo() -> name, instanceType, difficultyID, difficultyName, maxPlayers,
 --       dynamicDifficulty, isDynamic, instanceID, ...                   (InstanceDocumentation, fdid 5559340)
 --       instanceType is "none" in the open world; instanceID is the 8th value.
@@ -61,6 +63,7 @@ local ticker       -- the arrival ticker, only while a route is active
 local frame        -- the map-change event frame, created on the first start
 local tomtomUid    -- the TomTom waypoint of the route, or nil
 local arrivals     -- { [stepIndex] = boolean }: the last arrival of each waypoint step
+local routeZone    -- the zone map id the route last saw the player in
 
 -- TomTom is checked at every call: it may load after this addon, or never.
 local function tomtom()
@@ -105,6 +108,32 @@ function Adapter.hereText()
 	local instance = Adapter.here().instance
 	if instance then text = text .. ", enter = " .. instance end
 	return text .. " }"
+end
+
+-- The zone map of the player: the best map or its closest ancestor of type Zone. A
+-- micro map inside a zone gives that zone, so a sub-zone change is not a zone change.
+-- With no Zone ancestor (a dungeon map with no parent) the best map itself stands in.
+-- nil while the client has no map for the player (a loading screen).
+local function playerZone()
+	local best = C_Map.GetBestMapForUnit("player")
+	local id = best
+	while id do
+		local info = C_Map.GetMapInfo(id)
+		if not info then return best end
+		if info.mapType == Enum.UIMapType.Zone then return id end
+		if not info.parentMapID or info.parentMapID == 0 then return best end
+		id = info.parentMapID
+	end
+	return best
+end
+
+-- B10: the reached memory lasts as long as the zone does. The zone is recorded
+-- when a route starts and compared on each map-change event.
+local function noteZone()
+	local zone = playerZone()
+	if not zone then return end
+	if route and routeZone and zone ~= routeZone then route.reached = {} end
+	routeZone = zone
 end
 
 local function clearMarker()
@@ -178,7 +207,10 @@ end
 local function run()
 	if not frame then
 		frame = CreateFrame("Frame")
-		frame:SetScript("OnEvent", function() Adapter.tick() end)
+		frame:SetScript("OnEvent", function()
+			noteZone()
+			Adapter.tick()
+		end)
 	end
 	for _, event in ipairs(MAP_EVENTS) do frame:RegisterEvent(event) end
 	if not ticker then
@@ -212,7 +244,9 @@ function Adapter.start(goalId, stepIndex)
 		goalId = goalId,
 		target = target,
 		leg = Directions.plan(target, Directions.labelFor(goal, entry, target)),
+		reached = {},
 	}
+	routeZone = playerZone()
 	arrivals = arrivalSnapshot(goal, entry, here)
 	place(route)
 	run()
@@ -222,7 +256,7 @@ end
 
 function Adapter.stop()
 	if not route then return end
-	route, arrivals = nil, nil
+	route, arrivals, routeZone = nil, nil, nil
 	halt()
 	clearMarker()
 	removeTomTom()
