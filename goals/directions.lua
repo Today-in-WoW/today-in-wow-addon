@@ -133,6 +133,31 @@ local function withReached(reached, target)
 	return out
 end
 
+-- What the goal-level controls show. route is the active route or nil, tomtom says
+-- whether TomTom is loaded, unsupported lists the goal's unsupported step indexes.
+--   goal    = "stop" while the active route is this goal's, else "start" when the goal
+--             or any step has a location, else nil
+--   showAll = TomTom is loaded and an open step has a location (D7)
+function Directions.controls(entry, route, tomtom, unsupported)
+	local located = entry.at ~= nil
+	for _, step in ipairs(entry.steps) do
+		if step.at then located = true end
+	end
+	local goal
+	if route and route.goalId == entry.id then
+		goal = "stop"
+	elseif located then
+		goal = "start"
+	end
+	local showAll = tomtom == true and #Directions.openTargets(nil, entry, unsupported or {}) > 0
+	return { goal = goal, showAll = showAll }
+end
+
+-- A step shows its Directions control when it has a location and is open.
+function Directions.stepControl(step)
+	return step.at ~= nil and not step.ignored and not (step.result and step.result.done == true)
+end
+
 function Directions.advance(route, goal, entry, unsupported, here, resolve)
 	local target = route.target
 	local reached = route.reached or {}

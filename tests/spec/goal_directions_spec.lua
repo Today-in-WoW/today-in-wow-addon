@@ -1118,3 +1118,78 @@ describe("Directions.openTargets with an unevaluated step", function()
 		assert.equal(1, open[1].index)
 	end)
 end)
+
+describe("Directions.controls", function()
+	local D = loadDirections()
+	local AT = loc(10, 1000, 1000)
+
+	it("offers Directions when the goal has a location", function()
+		local c = D.controls(entryOf({ { index = 1 } }, AT), nil, false)
+		assert.equal("start", c.goal)
+	end)
+
+	it("offers Directions when only a step has a location", function()
+		local c = D.controls(entryOf({ { index = 1 }, { index = 2, at = AT } }), nil, false)
+		assert.equal("start", c.goal)
+	end)
+
+	it("offers nothing when no location exists", function()
+		local c = D.controls(entryOf({ { index = 1 } }), nil, true)
+		assert.is_nil(c.goal)
+		assert.is_false(c.showAll)
+	end)
+
+	it("offers Stop instead of Directions while this goal's route is active", function()
+		local entry = entryOf({ { index = 1, at = AT } })
+		assert.equal("stop", D.controls(entry, { goalId = "g1" }, false).goal)
+	end)
+
+	it("offers Directions while another goal's route is active", function()
+		local entry = entryOf({ { index = 1, at = AT } })
+		assert.equal("start", D.controls(entry, { goalId = "other" }, false).goal)
+	end)
+
+	it("offers Show all only with TomTom and an open step with a location", function()
+		local entry = entryOf({ { index = 1, at = AT } })
+		assert.is_true(D.controls(entry, nil, true).showAll)
+		assert.is_false(D.controls(entry, nil, false).showAll)
+	end)
+
+	it("offers no Show all when the located steps are done, ignored or unsupported", function()
+		local entry = entryOf({
+			{ index = 1, at = AT, done = true },
+			{ index = 2, at = AT, ignored = true },
+			{ index = 3, at = AT },
+		})
+		assert.is_false(D.controls(entry, nil, true, { 3 }).showAll)
+	end)
+
+	it("offers no Show all for a goal-level location alone", function()
+		assert.is_false(D.controls(entryOf({ { index = 1 } }, AT), nil, true).showAll)
+	end)
+end)
+
+describe("Directions.stepControl", function()
+	local D = loadDirections()
+	local AT = loc(10, 1000, 1000)
+
+	it("shows on an open step with a location", function()
+		assert.is_true(D.stepControl({ at = AT, result = { done = false } }))
+	end)
+
+	it("shows on a step with no result yet", function()
+		assert.is_true(D.stepControl({ at = AT }))
+	end)
+
+	it("hides on a step with no location", function()
+		assert.is_false(D.stepControl({ result = { done = false } }))
+	end)
+
+	it("hides on a done step", function()
+		assert.is_false(D.stepControl({ at = AT, result = { done = true } }))
+	end)
+
+	it("hides on an ignored step", function()
+		assert.is_false(D.stepControl({ at = AT, ignored = true, result = { done = false } }))
+	end)
+end)
