@@ -5,7 +5,7 @@ local _, ns = ...
 --                       (goal-format-v1 §5 charKey / §3 resets / §6a display)
 --
 -- The display-side orchestrator for alts: walks a goal's steps, calls each
--- evaluator with (params, charKey) — evaluators own the substrate branch —
+-- evaluator with (params, charKey, step) — evaluators own the substrate branch —
 -- and applies the two pieces of goal-level knowledge evaluators don't have:
 --   1. `require` eligibility (v1: level + profession) against substrate meta, and
 --   2. author-declared `resets` invalidation (§3): a substrate snapshot older
@@ -71,7 +71,7 @@ local function stepVisible(step, charKey)
 	if not si then return true end
 	local def = ns.Goals.Registry.get(si.evaluator)
 	if not def then return true end
-	local r = def.evaluate(si.params, charKey)
+	local r = def.evaluate(si.params, charKey, step)
 	local shown = r ~= nil and r.done == true
 	if si.negate then shown = not shown end
 	return shown
@@ -111,7 +111,7 @@ function Offline.goalFor(charKey, goal)
 			if not def then
 				result = { done = false, stale = true }
 			else
-				result = def.evaluate(step.params, charKey)
+				result = def.evaluate(step.params, charKey, step)
 			end
 			-- §3 resets: a snapshot older than the last reset boundary renders
 			-- the step as confidently NOT done (the Tuesday-morning truth); the

@@ -271,3 +271,105 @@ describe("engine diagnostics counters", function()
 		assert.same({}, s.events)
 	end)
 end)
+
+describe("engine step argument", function()
+	after_each(function() _G.TiWDB = nil end)
+
+	it("passes the step table as the third evaluate argument", function()
+		local ns, mock = harness()
+		local seen
+		ns.Goals.Registry.register("spy", {
+			events = { "EV_ONE" },
+			validate = function() return true end,
+			evaluate = function(_, _, step)
+				seen = step
+				return { done = false }
+			end,
+		})
+		installGoal(ns, "tiw:a", "spy")
+		ns.Goals.Engine.Start()
+		mock.advance(1)
+		assert.equal(ns.Goals.Store.get("tiw:a").goal.steps[1], seen)
+	end)
+
+	it("passes nil for a goal-level done and a showif condition", function()
+		local ns, mock = harness()
+		local args = {}
+		ns.Goals.Registry.register("spy", {
+			events = { "EV_ONE" },
+			validate = function() return true end,
+			evaluate = function(_, _, step)
+				args[#args + 1] = step == nil and "nil" or "step"
+				return { done = false }
+			end,
+		})
+		ns.Goals.Store.install({
+			v = 2, id = "tiw:a", rev = 1, name = "a", scope = "account",
+			done = { evaluator = "spy", params = {} },
+			steps = { { label = "s", evaluator = "spy", params = {},
+			            showif = { evaluator = "spy", params = {} } } },
+		})
+		ns.Goals.Engine.Start()
+		mock.advance(1)
+		table.sort(args)
+		assert.same({ "nil", "nil", "step" }, args)
+	end)
+end)
+
+describe("Engine.markDirtyFor", function()
+	after_each(function() _G.TiWDB = nil end)
+
+	it("re-evaluates only the steps of that evaluator after the debounce", function()
+		local ns, mock = harness()
+		local one = fakeEvaluator(ns, "ev_one", "EV_ONE")
+		local two = fakeEvaluator(ns, "ev_two", "EV_TWO")
+		installGoal(ns, "tiw:a", "ev_one")
+		installGoal(ns, "tiw:b", "ev_two")
+		ns.Goals.Engine.Start()
+		mock.advance(1)
+		one.calls, two.calls = 0, 0
+
+		ns.Goals.Engine.markDirtyFor("ev_one")
+		assert.equal(0, one.calls)                  -- armed, not run
+		mock.advance(ns.Goals.Engine.DEBOUNCE)
+		assert.equal(1, one.calls)
+		assert.equal(0, two.calls)
+	end)
+
+	it("is a no-op when the engine is not started", function()
+		local ns, mock = harness()
+		local one = fakeEvaluator(ns, "ev_one", "EV_ONE")
+		installGoal(ns, "tiw:a", "ev_one")
+		ns.Goals.Engine.markDirtyFor("ev_one")
+		mock.advance(1)
+		assert.equal(0, one.calls)
+	end)
+end)
+
+describe("Engine.viewModel", function()
+	after_each(function() _G.TiWDB = nil end)
+
+	it("is an empty list before the engine starts", function()
+		local ns = harness()
+		assert.same({}, ns.Goals.Engine.viewModel())
+	end)
+
+	it("returns the current rows without evaluating", function()
+		local ns, mock = harness()
+		local fake = fakeEvaluator(ns, "fake", "EV_ONE")
+		fake.done = true
+		installGoal(ns, "tiw:a", "fake")
+		ns.Goals.Engine.Start()
+		assert.equal(0, fake.calls)
+		local vm = ns.Goals.Engine.viewModel()
+		assert.equal(1, #vm)
+		assert.is_nil(vm[1].result)                 -- nothing evaluated yet
+		assert.equal(0, fake.calls)
+
+		mock.advance(1)
+		vm = ns.Goals.Engine.viewModel()
+		assert.equal("tiw:a", vm[1].id)
+		assert.equal(1, vm[1].index)
+		assert.is_true(vm[1].result.done)
+	end)
+end)

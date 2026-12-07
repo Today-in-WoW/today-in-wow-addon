@@ -116,6 +116,12 @@ local function buildViewModel()
 	return vm
 end
 
+-- The current flat view-model, read without evaluating anything. Empty until
+-- Start() has built the step refs.
+function Engine.viewModel()
+	return buildViewModel()
+end
+
 -- Re-render the current view-model WITHOUT re-evaluating — for when something
 -- outside the evaluators changed what the display shows (a seasonal `date` gate
 -- flipping pinned-list membership), so the step results are identical.
@@ -132,7 +138,10 @@ local function runPass()
 		-- ref.step. A changed result (a step, a goal-level `done`, or a showif
 		-- condition) forces a render so the presenter sees the flip.
 		local params = ref.params or ref.step.params
-		local res = ref.def.evaluate(params, nil)
+		-- Only a step ref hands its step table on (a waypoint reads step.at);
+		-- done and showif refs have no step of their own to give.
+		local step = (not ref.isDone and not ref.isShow) and ref.step or nil
+		local res = ref.def.evaluate(params, nil, step)
 		if not sameResult(results[ref], res) then changed = true end
 		results[ref] = res
 		n = n + 1
@@ -183,6 +192,23 @@ local function onEvent(_, event)
 		end
 		noteEvent(event, refs and #refs or 0)
 	end
+	schedulePass()
+end
+
+-- Mark every step of one evaluator dirty and arm the normal debounced pass — for
+-- a change no game event announces (the player moved, a route target changed).
+-- Does nothing when no step uses the evaluator, which includes an engine that
+-- has not started.
+function Engine.markDirtyFor(evaluatorName)
+	local marked = 0
+	for i = 1, #steps do
+		if steps[i].step.evaluator == evaluatorName then
+			dirty[steps[i]] = true
+			marked = marked + 1
+		end
+	end
+	if marked == 0 then return end
+	noteEvent("(Engine.markDirtyFor)", marked)
 	schedulePass()
 end
 

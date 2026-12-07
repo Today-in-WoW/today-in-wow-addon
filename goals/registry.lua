@@ -13,7 +13,12 @@ ns = ns or {}
 --              so a future selector key degrades gracefully on old addons
 --              instead of evaluating wrongly. Compose via Registry.checkParams.
 --   evaluate — pure read of game state (live char) or the TiWDB snapshot
---              (offline alts). Returns { done, progress?, max?, stale? }.
+--              (offline alts). evaluate(params, charKey, step): `step` is the
+--              step table when a step is evaluated; nil for a goal-level
+--              `done`, a group leaf and the engine's live showif condition. Returns { done, progress?, max?, stale? }.
+--   countsTowardGoal — optional, default true. false marks a step that never
+--              weighs on a goal's aggregate (a `waypoint` is a place to go, not
+--              something to finish).
 --
 -- unsupportedSteps is the §4 capability check: unknown evaluator or failed
 -- validate kills only that step (red "!", "update to track this"), never the
@@ -38,6 +43,13 @@ end
 
 function Registry.get(name)
 	return evaluators[name]
+end
+
+-- Does a step of this evaluator weigh on a goal's aggregate? false only when a
+-- registered def sets countsTowardGoal = false; an unknown evaluator counts.
+function Registry.countsTowardGoal(name)
+	local def = evaluators[name]
+	return not (def and def.countsTowardGoal == false)
 end
 
 -- Sorted list of registered names (stable output for tests / `/tiw` display).

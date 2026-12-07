@@ -88,13 +88,22 @@ local function goalLevelDone(goal)
 	return r ~= nil and r.done == true
 end
 
--- Is an offline character's goal fully done? All ELIGIBLE, visible, non-ignored
--- steps complete (and at least one such step). The §3 reset/stale handling
--- already happened in Offline. `ignored` is the goal's account-wide ignored set.
-local function offlineComplete(g, ignored)
+-- Does step `index` of `goal` weigh on the goal's aggregate? Not when its
+-- evaluator says it never counts (a waypoint is a place to go, not a task).
+local function stepCounts(goal, index)
+	local step = goal and goal.steps[index]
+	return not step or ns.Goals.Registry.countsTowardGoal(step.evaluator)
+end
+
+-- Is an offline character's goal fully done? All ELIGIBLE, visible, non-ignored,
+-- counting steps complete (and at least one such step). The §3 reset/stale
+-- handling already happened in Offline. `ignored` is the goal's account-wide
+-- ignored set.
+local function offlineComplete(goal, g, ignored)
 	local any = false
 	for _, row in ipairs(g.steps) do
-		if not row.ineligible and row.visible ~= false and not (ignored and ignored[row.index]) then
+		if not row.ineligible and row.visible ~= false and not (ignored and ignored[row.index])
+			and stepCounts(goal, row.index) then
 			any = true
 			local r = row.result
 			if not (r and r.done) then return false end
@@ -156,14 +165,18 @@ end
 
 -- Step results for a goal aggregate, EXCLUDING account-wide ignored steps,
 -- §3a showif-hidden ones (visible == false; a hidden step doesn't exist right
--- now, so it never weighs on the aggregate) and, for offline rows,
--- `require`-ineligible ones. Works for both the threaded flatVM rows (current
--- char) and Offline.goalFor rows — both carry `.index`.
+-- now, so it never weighs on the aggregate), steps whose evaluator never counts
+-- toward a goal and, for offline rows, `require`-ineligible ones. Works for
+-- both the threaded flatVM rows (current char) and Offline.goalFor rows — both
+-- carry `.index`.
 local function effectiveResults(goalId, rows)
 	local ignored = ns.Goals.Store.ignoredSet(goalId)
+	local rec = ns.Goals.Store.get(goalId)
+	local goal = rec and rec.goal
 	local out = {}
 	for _, r in ipairs(rows or {}) do
-		if not r.ineligible and r.visible ~= false and not ignored[r.index] then
+		if not r.ineligible and r.visible ~= false and not ignored[r.index]
+			and stepCounts(goal, r.index) then
 			out[#out + 1] = r.result
 		end
 	end
@@ -219,13 +232,13 @@ local function goalEntry(goal, rows, goalDone)
 			             label = rows[i].label,
 			             result = goalDone and { done = true } or rows[i].result,
 			             icon = def.icon, tooltip = def.tooltip,
-			             note = def.note, resets = def.resets }
+			             note = def.note, resets = def.resets, at = def.at }
 		end
 	end
 	return {
 		id = goal.id, name = goal.name, scope = goal.scope,
 		icon = goal.icon, tooltip = goal.tooltip,
-		category = goal.category, desc = goal.desc,
+		category = goal.category, desc = goal.desc, at = goal.at,
 		state = agg.state, done = agg.done, total = agg.total,
 		progress = agg.progress, max = agg.max,
 		steps = steps,
@@ -244,7 +257,7 @@ local function nextAltFor(goal, st, goalDone, current)
 			local g = ns.Goals.Offline.goalFor(key, goal)
 			-- an all-hidden (§3a inactive) alt has nothing actionable — never the hint
 			if not g.noData and g.eligible and not allHidden(g.steps)
-				and not offlineComplete(g, ignored) then
+				and not offlineComplete(goal, g, ignored) then
 				return key
 			end
 		end
@@ -344,6 +357,17 @@ function Presenter.library(flatVM)
 		return list
 	end
 	return { pinned = section(ord.pinned), available = section(ord.available) }
+end
+
+-- The current character's entry for ONE installed goal, as the pinned panel and
+-- the goals window build it (same aggregate, same step list). nil when the goal
+-- is not installed or flatVM holds no row for it.
+function Presenter.goalEntryFor(flatVM, goalId)
+	local rec = ns.Goals.Store.get(goalId)
+	if not rec then return nil end
+	local rows = groupByGoal(flatVM)[goalId]
+	if not rows then return nil end
+	return goalEntry(rec.goal, rows, goalLevelDone(rec.goal))
 end
 
 -- The goals×characters grid. Returns {
