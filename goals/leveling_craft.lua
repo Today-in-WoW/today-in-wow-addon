@@ -5,9 +5,9 @@ ns.Goals = ns.Goals or {}
 -- ===========================================================================
 -- goals/leveling_craft.lua  ·  the Craft button of the current leveling step (D11)
 --
--- One press crafts the current recipe as many times as the bags allow, up to the
--- planned count. The addon stops the run when the plan says the entry is done, so
--- no material goes to a craft the route does not need. The window must be open to
+-- One press crafts the current recipe as many times as the bags allow, up to the planned
+-- count and the skill points left to the entry's `to`, so no material goes to a craft the
+-- route does not need (the addon cannot stop a repeat: see onSkillOrBags). The window must be open to
 -- craft; with it closed the press opens it and the next press crafts (CraftRecipe with the
 -- window closed returns without an error and crafts nothing: checked in game 2026-12-07).
 -- On a learn or rank entry the button shows only while a trainer window lists it: then it
@@ -15,10 +15,10 @@ ns.Goals = ns.Goals or {}
 --
 -- Pure rules (no frame, readable from a view model):
 --   info(vm)               { state, entry, count, spell, openSpell?, why? } or nil
---   state(vm)              "craft" | "open" | "disabled" | nil   (nil: no button)
---   count(vm, bags?)       crafts the bags allow, capped at the entry's planned crafts
---   press(vm)              start the craft (state "craft" only); begins a run
---   onSkillOrBags(vm)      the stop rule: the run's entry is no longer current -> stop, once
+--   state(vm)              "craft" | "open" | "learn" | "disabled" | nil   (nil: no button)
+--   count(vm, bags?)       crafts the bags allow, capped at the planned crafts and the skill points left
+--   press(vm)              start the craft (state "craft"; begins a run) or buy the service ("learn")
+--   onSkillOrBags(vm)      the end rule: the run's entry is no longer current -> the run ends, once
 --   onPass()               onSkillOrBags for the run's goal, from the engine's render
 --
 -- Game API (Forever client, wow.tools.local, build 1.60.1.71309):
@@ -28,7 +28,8 @@ ns.Goals = ns.Goals or {}
 --       :CraftRecipe, fdid 4484327). Its docs carry no protected or hardware-event flag; whether an
 --       insecure click may call it is NOT verified in game. press() calls it inside pcall, and an
 --       ADDON_ACTION_FORBIDDEN / ADDON_ACTION_BLOCKED event for it turns the button into `open` only.
---   Stop: SpellStopCasting() is what Esc runs for a craft (the game menu's Esc handler for casting, fdid 8124350).
+--   Stop: none. SpellStopCasting() (what Esc runs for a craft, fdid 8124350) is protected: an addon call
+--       raises ADDON_ACTION_FORBIDDEN (in game, 2026-12-07).
 --   Remaining casts: C_TradeSkillUI.GetRemainingRecasts() (same doc); events TRADE_SKILL_SHOW,
 --       TRADE_SKILL_CLOSE, TRADE_SKILL_LIST_UPDATE, NEW_RECIPE_LEARNED. (UPDATE_TRADESKILL_CAST_STOPPED is not
 --       used: a run does not end on it, see the run note below.)
@@ -69,10 +70,9 @@ local learnRefused = false  -- the game refused BuyTrainerService: no Learn butt
 local spellCache = {}       -- skill line -> the spell that opens its window (cleared on SPELLS_CHANGED)
 local trainer               -- while a trainer window is open: its services, { { name, type, sub }, ... }
 
--- A run ends on: the plan says its entry is done, the window closes, combat starts, or this time
--- bound. It does NOT end when the game's cast queue looks empty: that reading can be 0 between two
--- queued casts, and a cleared run never stops the repeat (the cost is materials). A run left over
--- costs one SpellStopCasting.
+-- A run (the record that keeps a second press from issuing the craft again) ends on: the plan says
+-- its entry is done, the window closes, combat starts, or this time bound. It does NOT end when the
+-- game's cast queue looks empty: that reading can be 0 between two queued casts.
 LevelingCraft.SECONDS_PER_CRAFT = 10
 LevelingCraft.RUN_SLACK = 30
 
@@ -363,13 +363,17 @@ function LevelingCraft.refuseLearn(reason)
 		.. "). Learn it in the trainer window.")
 end
 
--- What Esc does to a craft in the client's own UI.
-function LevelingCraft.stop()
-	if SpellStopCasting then SpellStopCasting() end
+-- True while a press of ours may still be crafting (the run's record; the client's own queue is
+-- read by `crafting`).
+function LevelingCraft.running()
+	return run ~= nil
 end
 
--- The stop rule. It reads the plan: the run's entry is done (or the plan moved on, or the goal is
--- complete) -> stop the repeat, once. A view the plan could not make leaves the run alone.
+-- The end rule. It reads the plan: the run's entry is done (or the plan moved on, or the goal is
+-- complete) -> the run's record ends, once, and the button is free again. It does not stop the
+-- client's repeat: SpellStopCasting is protected (ADDON_ACTION_FORBIDDEN in game, 2026-12-07), so
+-- a press asks for no more crafts than the skill points left (see LevelingCraft.count). A view the
+-- plan could not make leaves the run alone.
 function LevelingCraft.onSkillOrBags(vm)
 	if run and GetTime() > run.expires then run = nil end
 	if not run or not vm or vm.error or vm.goalId ~= run.goalId then return false end
@@ -381,7 +385,6 @@ function LevelingCraft.onSkillOrBags(vm)
 	end
 	if not finished then return false end
 	run = nil
-	LevelingCraft.stop()
 	return true
 end
 

@@ -65,7 +65,8 @@ local function harness()
 		end,
 	}
 	_G.ProfessionsFrame = { IsShown = function() return game.windowShown end }
-	_G.SpellStopCasting = function() game.stops = game.stops + 1 end
+	-- SpellStopCasting is protected: an addon call raises ADDON_ACTION_FORBIDDEN (in game, 2026-12-07).
+	_G.SpellStopCasting = function() game.stops = game.stops + 1; error("ADDON_ACTION_FORBIDDEN: SpellStopCasting()") end
 	-- UnitCastingInfo returns name, displayName, textureID, startTimeMs, endTimeMs, isTradeskill, ...
 	-- (UnitDocumentation, fdid 4637296). game.casting = true is a tradeskill cast, "other" is not.
 	_G.UnitCastingInfo = function()
@@ -364,7 +365,7 @@ describe("Craft button press (criterion 17b)", function()
 	end)
 end)
 
-describe("Craft button stop rule (criterion 17b)", function()
+describe("Craft button end rule (criterion 17b)", function()
 	after_each(function() _G.TiWDB = nil end)
 
 	local function running()
@@ -373,6 +374,7 @@ describe("Craft button stop rule (criterion 17b)", function()
 		game.windowShown = true
 		start(ns, mock, craftGoal())
 		assert.is_true(ns.Goals.LevelingCraft.press(view(ns)))
+		assert.is_true(ns.Goals.LevelingCraft.running())
 		return ns, mock, game
 	end
 
@@ -381,8 +383,8 @@ describe("Craft button stop rule (criterion 17b)", function()
 		bags(mock, { { 2996, 200 }, { 2997, 200 } })
 		game.rank = 40
 		start(ns, mock, craftGoal())
-		ns.Goals.LevelingCraft.onSkillOrBags(view(ns))
-		assert.equal(0, game.stops)
+		assert.is_false(ns.Goals.LevelingCraft.onSkillOrBags(view(ns)))
+		assert.is_false(ns.Goals.LevelingCraft.running())
 	end)
 
 	it("lets the run go on while the entry is still current", function()
@@ -390,94 +392,73 @@ describe("Craft button stop rule (criterion 17b)", function()
 		game.rank = 30
 		mock.fireEvent("SKILL_LINES_CHANGED"); settle(ns, mock)
 		assert.is_false(ns.Goals.LevelingCraft.onSkillOrBags(view(ns)))
-		assert.equal(0, game.stops)
+		assert.is_true(ns.Goals.LevelingCraft.running())
 	end)
 
-	it("stops the run once, when the skill reaches the entry's `to`", function()
+	it("ends the run once, when the skill reaches the entry's `to`, and never calls the protected SpellStopCasting", function()
 		local ns, mock, game = running()
 		game.rank = 40
 		mock.fireEvent("SKILL_LINES_CHANGED"); settle(ns, mock)
 		assert.equal("done", view(ns).entries[1].state)
 		assert.is_true(ns.Goals.LevelingCraft.onSkillOrBags(view(ns)))
-		assert.equal(1, game.stops)
-		ns.Goals.LevelingCraft.onSkillOrBags(view(ns))
-		ns.Goals.LevelingCraft.onSkillOrBags(view(ns))
-		assert.equal(1, game.stops)
-	end)
-
-	it("reads the plan, not a count: a bag change alone does not stop it", function()
-		local ns, mock, game = running()
-		mock.bags[0] = { { itemID = 2996, stackCount = 150 }, { itemID = 2997, stackCount = 150 } }
-		mock.fireEvent("BAG_UPDATE_DELAYED"); settle(ns, mock)
+		assert.is_false(ns.Goals.LevelingCraft.running())
 		assert.is_false(ns.Goals.LevelingCraft.onSkillOrBags(view(ns)))
 		assert.equal(0, game.stops)
 	end)
 
-	it("stops when the plan moved to another entry, and when the goal is complete", function()
+	it("reads the plan, not a count: a bag change alone does not end it", function()
+		local ns, mock = running()
+		mock.bags[0] = { { itemID = 2996, stackCount = 150 }, { itemID = 2997, stackCount = 150 } }
+		mock.fireEvent("BAG_UPDATE_DELAYED"); settle(ns, mock)
+		assert.is_false(ns.Goals.LevelingCraft.onSkillOrBags(view(ns)))
+		assert.is_true(ns.Goals.LevelingCraft.running())
+	end)
+
+	it("ends when the goal is complete, read through onPass", function()
 		local ns, mock, game = running()
 		game.rank = 75
 		mock.fireEvent("SKILL_LINES_CHANGED"); settle(ns, mock)
 		assert.is_true(view(ns).complete)
-		assert.is_true(ns.Goals.LevelingCraft.onSkillOrBags(view(ns)))
-		assert.equal(1, game.stops)
-	end)
-
-	it("holds on a view that has an error or no view, and for another goal's view", function()
-		local ns, _, game = running()
-		ns.Goals.LevelingCraft.onSkillOrBags(nil)
-		ns.Goals.LevelingCraft.onSkillOrBags({ goalId = "tiw:level", error = "x", entries = {} })
-		ns.Goals.LevelingCraft.onSkillOrBags({ goalId = "tiw:other", current = 9, entries = {} })
+		ns.Goals.LevelingCraft.onPass()
+		assert.is_false(ns.Goals.LevelingCraft.running())
 		assert.equal(0, game.stops)
 	end)
 
-	it("onPass reads the run's goal from the engine", function()
-		local ns, mock, game = running()
-		game.rank = 40
-		mock.fireEvent("SKILL_LINES_CHANGED"); settle(ns, mock)
-		ns.Goals.LevelingCraft.onPass()
-		assert.equal(1, game.stops)
+	it("holds on a view that has an error or no view, and for another goal's view", function()
+		local ns = running()
+		ns.Goals.LevelingCraft.onSkillOrBags(nil)
+		ns.Goals.LevelingCraft.onSkillOrBags({ goalId = "tiw:level", error = "x", entries = {} })
+		ns.Goals.LevelingCraft.onSkillOrBags({ goalId = "tiw:other", current = 9, entries = {} })
+		assert.is_true(ns.Goals.LevelingCraft.running())
 	end)
 
 	it("does not end the run when the game's cast queue reads 0 or nothing mid-run (17b)", function()
 		for _, reading in ipairs({ 0, false }) do
-			local ns, mock, game = running()
+			local ns, mock = running()
 			_G.C_TradeSkillUI.GetRemainingRecasts = function() return reading or nil end
 			mock.fireEvent("UPDATE_TRADESKILL_CAST_STOPPED", false)
-			game.rank = 40
-			mock.fireEvent("SKILL_LINES_CHANGED"); settle(ns, mock)
-			ns.Goals.LevelingCraft.onPass()
-			assert.equal(1, game.stops, tostring(reading))
+			assert.is_true(ns.Goals.LevelingCraft.running(), tostring(reading))
 		end
-		local ns, mock, game = running()
-		_G.C_TradeSkillUI.GetRemainingRecasts = nil          -- the client has no such call
-		game.rank = 40
-		mock.fireEvent("SKILL_LINES_CHANGED"); settle(ns, mock)
-		ns.Goals.LevelingCraft.onPass()
-		assert.equal(1, game.stops)
 	end)
 
-	it("ends the run at its time bound, without a stop", function()
-		local ns, mock, game = running()
+	it("ends the run at its time bound", function()
+		local ns, mock = running()
 		local Craft = ns.Goals.LevelingCraft
 		mock.advance(20 * Craft.SECONDS_PER_CRAFT + Craft.RUN_SLACK + 1)
-		game.rank = 40
-		mock.fireEvent("SKILL_LINES_CHANGED"); settle(ns, mock)
-		Craft.onPass()
-		assert.equal(0, game.stops)
+		Craft.onSkillOrBags(view(ns))
+		assert.is_false(Craft.running())
 	end)
 
 	it("keeps the run inside its time bound", function()
-		local ns, mock, game = running()
+		local ns, mock = running()
 		local Craft = ns.Goals.LevelingCraft
 		mock.advance(20 * Craft.SECONDS_PER_CRAFT)
-		game.rank = 40
-		mock.fireEvent("SKILL_LINES_CHANGED"); settle(ns, mock)
-		Craft.onPass()
-		assert.equal(1, game.stops)
+		Craft.onSkillOrBags(view(ns))
+		assert.is_true(Craft.running())
 	end)
 
 	it("a refused craft ends the run and says so once", function()
-		local ns, mock, game = running()
+		local ns, mock = running()
 		local printed = {}
 		local realPrint = _G.print
 		_G.print = function(...) printed[#printed + 1] = table.concat({ ... }, " ") end
@@ -486,10 +467,7 @@ describe("Craft button stop rule (criterion 17b)", function()
 		_G.print = realPrint
 		assert.equal(1, #printed)
 		assert.truthy(printed[1]:find("CraftRecipe", 1, true))
-		game.rank = 40
-		mock.fireEvent("SKILL_LINES_CHANGED"); settle(ns, mock)
-		ns.Goals.LevelingCraft.onPass()
-		assert.equal(0, game.stops)
+		assert.is_false(ns.Goals.LevelingCraft.running())
 	end)
 
 	it("a second press while the run is crafting does not issue the craft again", function()
@@ -523,23 +501,12 @@ describe("Craft button stop rule (criterion 17b)", function()
 
 	it("ends the run when the profession window closes or combat starts", function()
 		for _, event in ipairs({ "TRADE_SKILL_CLOSE", "PLAYER_REGEN_DISABLED" }) do
-			local ns, mock, game = running()
+			local ns, mock = running()
 			mock.fireEvent(event)
-			game.rank = 40
-			mock.fireEvent("SKILL_LINES_CHANGED"); settle(ns, mock)
-			ns.Goals.LevelingCraft.onPass()
-			assert.equal(0, game.stops, event)
+			assert.is_false(ns.Goals.LevelingCraft.running(), event)
 		end
 	end)
 end)
-
--- ---------------------------------------------------------------------------
--- The Learn state: a learn or rank entry at an open trainer (Forever Blizzard_TrainerUI.lua,
--- fdid 8124439): GetNumTrainerServices(), GetTrainerServiceInfo(i) -> name, serviceType
--- ("available" | "unavailable" | "used"), texture, reqLevel, serviceSubText, category, and
--- BuyTrainerService(i). TRAINER_SHOW / TRAINER_UPDATE / TRAINER_CLOSED (TrainerDocumentation,
--- fdid 4637271).
--- ---------------------------------------------------------------------------
 
 describe("Learn at a trainer", function()
 	local SPELL_NAME = { [2387] = "Linen Belt", [2389] = "Linen Cloak", [3908] = "Tailoring", [3909] = "Tailoring" }
