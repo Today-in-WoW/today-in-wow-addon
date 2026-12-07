@@ -161,6 +161,18 @@ local function scanProfessions()
 	return ids, skills
 end
 
+-- scanProfessions, except that an empty read keeps what the last capture knew. The client
+-- answers GetProfessions with nothing while it loads; taking that as "no professions" would
+-- wipe every skill the `skill` evaluator reads for this character. (A character that drops
+-- its last profession keeps the old record until the next relog's full read finds others.)
+local function scanProfessionsKeeping(meta)
+	local ids, skills = scanProfessions()
+	if #ids == 0 and meta and type(meta.professions) == "table" and #meta.professions > 0 then
+		return meta.professions, meta.skills or {}
+	end
+	return ids, skills
+end
+
 -- In-log (accepted) quest IDs, and the turn-in-ready subset, each comma-joined.
 -- Feeds the `questlog` evaluator for offline alts; "" when the API is absent.
 -- Skips header rows. Active quests expire at reset — questlog steps carry
@@ -260,7 +272,7 @@ function Substrate.capture()
 	local now = GetServerTime()
 	local active, ready = scanActiveQuests()
 	local previous = Store.getSubstrate(key)
-	local professions, skills = scanProfessions()
+	local professions, skills = scanProfessionsKeeping(previous and previous.meta)
 	Store.writeSubstrate(key, {
 		seen         = now,
 		meta         = { level = UnitLevel("player"), class = select(2, UnitClass("player")),
@@ -294,7 +306,7 @@ function Substrate.captureProfessions()
 	local rec = Store.getSubstrate(key)
 	if not rec then return end
 	rec.meta = rec.meta or {}
-	rec.meta.professions, rec.meta.skills = scanProfessions()
+	rec.meta.professions, rec.meta.skills = scanProfessionsKeeping(rec.meta)
 	Store.writeSubstrate(key, rec)
 end
 

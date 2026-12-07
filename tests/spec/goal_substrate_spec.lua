@@ -183,6 +183,31 @@ describe("Substrate.capture — meta.skills", function()
 		assert.equal("5", rec.quests)
 	end)
 
+	it("an empty read keeps the known professions and skills (the client answers empty while it loads)", function()
+		local ns = harness()
+		stubProfessions({ { line = 197, rank = 143, max = 150 } })
+		ns.Goals.Substrate.capture()
+		stubProfessions({})
+		ns.Goals.Substrate.captureProfessions()
+		local meta = ns.Goals.Store.getSubstrate(KEY).meta
+		assert.same({ 197 }, meta.professions)
+		assert.same({ [197] = { rank = 143, max = 150 } }, meta.skills)
+		ns.Goals.Substrate.capture()   -- the full capture keeps them too
+		meta = ns.Goals.Store.getSubstrate(KEY).meta
+		assert.same({ 197 }, meta.professions)
+		assert.same({ [197] = { rank = 143, max = 150 } }, meta.skills)
+	end)
+
+	it("an empty read on a character with no known professions stays empty", function()
+		local ns = harness()
+		ns.Goals.Substrate.capture()
+		stubProfessions({})
+		ns.Goals.Substrate.captureProfessions()
+		local meta = ns.Goals.Store.getSubstrate(KEY).meta
+		assert.same({}, meta.professions)
+		assert.same({}, meta.skills)
+	end)
+
 	it("captureProfessions is a no-op before any capture", function()
 		local ns = harness()
 		stubProfessions({ { line = 197, rank = 1, max = 75 } })
