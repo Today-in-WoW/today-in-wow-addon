@@ -345,7 +345,7 @@ describe("Offline.goalFor", function()
 end)
 
 describe("Offline.goalFor — the step argument", function()
-	it("hands the step table to the step's evaluator and to its showif condition", function()
+	it("hands the step table to the step's evaluator, not to its showif condition", function()
 		local ns = harness()
 		seed(ns)
 		local seen = {}
@@ -353,7 +353,7 @@ describe("Offline.goalFor — the step argument", function()
 			events = {},
 			validate = function() return true end,
 			evaluate = function(_, _, step)
-				seen[#seen + 1] = step
+				seen[#seen + 1] = step == nil and "nil" or step
 				return { done = true }
 			end,
 		})
@@ -362,7 +362,7 @@ describe("Offline.goalFor — the step argument", function()
 			            showif = { evaluator = "spy", params = {} } } } }
 		ns.Goals.Offline.goalFor(KEY, goal)
 		assert.equal(2, #seen)
-		assert.equal(goal.steps[1], seen[1])
+		assert.equal("nil", seen[1])                -- the showif condition runs first
 		assert.equal(goal.steps[1], seen[2])
 	end)
 end)

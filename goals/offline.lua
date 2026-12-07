@@ -71,7 +71,7 @@ local function stepVisible(step, charKey)
 	if not si then return true end
 	local def = ns.Goals.Registry.get(si.evaluator)
 	if not def then return true end
-	local r = def.evaluate(si.params, charKey, step)
+	local r = def.evaluate(si.params, charKey)
 	local shown = r ~= nil and r.done == true
 	if si.negate then shown = not shown end
 	return shown

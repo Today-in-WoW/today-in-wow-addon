@@ -15,7 +15,7 @@ ns = ns or {}
 --   evaluate — pure read of game state (live char) or the TiWDB snapshot
 --              (offline alts). evaluate(params, charKey, step): `step` is the
 --              step table when a step is evaluated; nil for a goal-level
---              `done`, a group leaf and the engine's live showif condition. Returns { done, progress?, max?, stale? }.
+--              `done`, a group leaf and a showif condition. Returns { done, progress?, max?, stale? }.
 --   countsTowardGoal — optional, default true. false marks a step that never
 --              weighs on a goal's aggregate (a `waypoint` is a place to go, not
 --              something to finish).
