@@ -362,6 +362,15 @@ describe("at", function()
 		end
 	end)
 
+	it("rejects an infinite map, enter, x or y", function()
+		-- Lua only: JSON has no infinity, so the shared vectors cannot hold it.
+		local inf = math.huge
+		rejects(withAt({ map = inf, x = 1, y = 1 }, nil), "goal at map must be a positive integer")
+		rejects(withAt({ map = 1, x = 1, y = 1, enter = inf }, nil), "goal at enter must be a positive integer")
+		rejects(withAt({ map = 1, x = inf, y = 1 }, nil), "goal at x must be an integer from 0 to 10000")
+		rejects(withAt({ map = 1, x = 1, y = -inf }, nil), "goal at y must be an integer from 0 to 10000")
+	end)
+
 	it("rejects an enter that is not a positive integer", function()
 		for _, bad in ipairs({ 0, -5, 1.5, "631", true }) do
 			local at = copy(AT)

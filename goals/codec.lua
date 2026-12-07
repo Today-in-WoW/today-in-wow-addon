@@ -116,7 +116,7 @@ local AT_KEYS = { map = true, x = true, y = true, enter = true }
 local AT_MAX_COORD = 10000
 
 local function isInt(v)
-	return type(v) == "number" and v == math.floor(v)
+	return type(v) == "number" and v == math.floor(v) and v < math.huge and v > -math.huge
 end
 
 -- Optional location of a goal or step: { map, x, y, enter? }. `where` is "goal"
