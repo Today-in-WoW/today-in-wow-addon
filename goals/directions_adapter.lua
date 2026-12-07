@@ -302,8 +302,11 @@ function Adapter.tick()
 	arrivals = snap
 	if moved then ns.Goals.Engine.markDirtyFor("waypoint") end
 	if not nextRoute then return Adapter.stop() end
-	if nextRoute ~= route then
-		route = nextRoute
+	-- advance hands back a copy with a longer reached set while the target stays: the
+	-- marker, the arrow and the HUD change only with the target.
+	local retarget = nextRoute.target ~= route.target
+	route = nextRoute
+	if retarget then
 		place(route)
 		ns.Goals.Engine.rerender()
 	end

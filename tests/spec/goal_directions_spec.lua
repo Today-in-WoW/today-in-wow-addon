@@ -309,7 +309,9 @@ describe("Directions.advance", function()
 			{ index = 2, at = loc(10, 9000, 9000) },
 		})
 		local route = routeTo(entry.steps[2])
-		assert.equal(route, D.advance(route, goal, entry, {}, here(1, 100, 100), resolve))
+		local nextRoute = D.advance(route, goal, entry, {}, here(1, 100, 100), resolve)
+		assert.equal(route.target, nextRoute.target)
+		assert.equal(route.leg, nextRoute.leg)
 	end)
 
 	it("ends when no location is left", function()
@@ -462,7 +464,9 @@ describe("Directions reached memory", function()
 		local at = loc(20, 4000, 4000)
 		local entry = entryOf({ { index = 1, at = loc(10, 1000, 1000) } }, at)
 		local route = { goalId = "g1", target = { at = at }, leg = D.plan({ at = at }, "Goal One"), reached = {} }
-		assert.equal(route, D.advance(route, goal, entry, {}, here(1, 100, 100), resolve))
+		local nextRoute = D.advance(route, goal, entry, {}, here(1, 100, 100), resolve)
+		assert.equal(route.target, nextRoute.target)
+		assert.same({ [1] = true }, nextRoute.reached)
 	end)
 
 	it("arrivedLocations lists the open locations whose arrival rule is met", function()
@@ -477,6 +481,53 @@ describe("Directions reached memory", function()
 		assert.same({}, D.arrivedLocations(goal, entry, {}, here(1, 500, 500), resolve))
 		assert.same({ [4] = true }, D.arrivedLocations(goal, entryOf({ entry.steps[4] }), {},
 			{ instance = 631 }, resolve))
+	end)
+
+	it("advance records an open location the player passes through while guided elsewhere", function()
+		local entry = twoSteps()
+		local route = routeTo(entry.steps[2], {})
+		local nextRoute = D.advance(route, goal, entry, {}, here(1, 100, 100), resolve)   -- at A, guided to B
+		assert.equal(route.target, nextRoute.target)
+		assert.equal(route.leg, nextRoute.leg)
+		assert.same({ [1] = true }, nextRoute.reached)
+		assert.same({}, route.reached)
+	end)
+
+	it("a route does not send the player back to a location it passed through", function()
+		local entry = twoSteps()
+		local route = routeTo(entry.steps[2], {})
+		-- The player walks through A on the way to B, then on to B. Neither step is ever done.
+		route = D.advance(route, goal, entry, {}, here(1, 100, 100), resolve)
+		route = D.advance(route, goal, entry, {}, here(1, 500, 500), resolve)
+		assert.equal(2, route.target.index)
+		-- At B, step A is open again, but the route passed it: the route ends.
+		assert.is_nil(D.advance(route, goal, entry, {}, here(1, 900, 900), resolve))
+	end)
+
+	it("advance returns the same route when it reaches no new location", function()
+		local entry = twoSteps()
+		local route = routeTo(entry.steps[2], { [1] = true })
+		assert.equal(route, D.advance(route, goal, entry, {}, here(1, 100, 100), resolve))
+		assert.equal(route, D.advance(route, goal, entry, {}, here(1, 500, 500), resolve))
+	end)
+
+	it("advance records a goal-level at the player passes through", function()
+		local entry = entryOf({ { index = 1, at = loc(10, 9000, 9000) } }, loc(10, 1000, 1000))
+		local route = routeTo(entry.steps[1], {})
+		local nextRoute = D.advance(route, goal, entry, {}, here(1, 100, 100), resolve)
+		assert.equal(route.target, nextRoute.target)
+		assert.same({ at = true }, nextRoute.reached)
+	end)
+
+	it("advance does not record a done, ignored or unsupported step the player stands at", function()
+		local entry = entryOf({
+			{ index = 1, at = loc(10, 1000, 1000), done = true },
+			{ index = 2, at = loc(10, 1000, 1000), ignored = true },
+			{ index = 3, at = loc(10, 1000, 1000) },
+			{ index = 4, at = loc(10, 9000, 9000) },
+		})
+		local route = routeTo(entry.steps[4], {})
+		assert.equal(route, D.advance(route, goal, entry, { 3 }, here(1, 100, 100), resolve))
 	end)
 end)
 
@@ -993,93 +1044,93 @@ describe("DirectionsAdapter", function()
 		end)
 
 		it("start reports why it found nothing to guide to", function()
-		local ns, _, game = adapterHarness()
-		local A = ns.Goals.DirectionsAdapter
-		game.player = { x = 0, y = 0, inst = 1 }
-		installGoal(ns, "g1", { { real = true } })
-		local ok, why = A.start("g1")
-		assert.is_false(ok)
-		assert.equal("none", why)
-	end)
+			local ns, _, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installGoal(ns, "g1", { { real = true } })
+			local ok, why = A.start("g1")
+			assert.is_false(ok)
+			assert.equal("none", why)
+		end)
 
-	it("start refuses a map that cannot hold a waypoint and changes nothing", function()
-		local ns, mock, game, env = adapterHarness()
-		local A = ns.Goals.DirectionsAdapter
-		game.player = { x = 0, y = 0, inst = 1 }
-		installTomTom(game)
-		installGoal(ns, "g1", { { at = loc(10, 5000, 5000) } })
-		installGoal(ns, "g2", { { at = loc(20, 4000, 4000) } })
-		game.unsettable[20] = true
-		local own = { uiMapID = 99, position = { x = 0.1, y = 0.1 } }
-		game.waypoint = own
-		local ok, why = A.start("g2")
-		assert.is_false(ok)
-		assert.equal("map", why)
-		-- The player's own waypoint stays, nothing is set or cleared, no route begins.
-		assert.equal(own, game.waypoint)
-		assert.equal(0, game.setCalls)
-		assert.equal(0, game.clearCalls)
-		assert.equal(0, #game.tomtom.added)
-		assert.is_nil(A.active())
-		assert.equal(0, liveTimers(mock))
-		assert.equal(0, env.rerenders)
-		-- A route that is running keeps running.
-		game.unsettable[20] = nil
-		assert.is_true(A.start("g1"))
-		game.unsettable[20] = true
-		local sets = game.setCalls
-		ok, why = A.start("g2")
-		assert.is_false(ok)
-		assert.equal("map", why)
-		assert.equal("g1", A.active().goalId)
-		assert.equal(sets, game.setCalls)
-		assert.equal(1, liveTimers(mock))
-	end)
+		it("start refuses a map that cannot hold a waypoint and changes nothing", function()
+			local ns, mock, game, env = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installTomTom(game)
+			installGoal(ns, "g1", { { at = loc(10, 5000, 5000) } })
+			installGoal(ns, "g2", { { at = loc(20, 4000, 4000) } })
+			game.unsettable[20] = true
+			local own = { uiMapID = 99, position = { x = 0.1, y = 0.1 } }
+			game.waypoint = own
+			local ok, why = A.start("g2")
+			assert.is_false(ok)
+			assert.equal("map", why)
+			-- The player's own waypoint stays, nothing is set or cleared, no route begins.
+			assert.equal(own, game.waypoint)
+			assert.equal(0, game.setCalls)
+			assert.equal(0, game.clearCalls)
+			assert.equal(0, #game.tomtom.added)
+			assert.is_nil(A.active())
+			assert.equal(0, liveTimers(mock))
+			assert.equal(0, env.rerenders)
+			-- A route that is running keeps running.
+			game.unsettable[20] = nil
+			assert.is_true(A.start("g1"))
+			game.unsettable[20] = true
+			local sets = game.setCalls
+			ok, why = A.start("g2")
+			assert.is_false(ok)
+			assert.equal("map", why)
+			assert.equal("g1", A.active().goalId)
+			assert.equal(sets, game.setCalls)
+			assert.equal(1, liveTimers(mock))
+		end)
 
-	it("a requested step on a map that cannot hold a waypoint is refused too", function()
-		local ns, _, game = adapterHarness()
-		local A = ns.Goals.DirectionsAdapter
-		game.player = { x = 0, y = 0, inst = 1 }
-		installGoal(ns, "g1", { { at = loc(10, 1000, 1000) }, { at = loc(20, 4000, 4000) } })
-		game.unsettable[20] = true
-		local ok, why = A.start("g1", 2)
-		assert.is_false(ok)
-		assert.equal("map", why)
-		assert.is_true(A.start("g1", 1))
-	end)
+		it("a requested step on a map that cannot hold a waypoint is refused too", function()
+			local ns, _, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installGoal(ns, "g1", { { at = loc(10, 1000, 1000) }, { at = loc(20, 4000, 4000) } })
+			game.unsettable[20] = true
+			local ok, why = A.start("g1", 2)
+			assert.is_false(ok)
+			assert.equal("map", why)
+			assert.is_true(A.start("g1", 1))
+		end)
 
-	it("the route waypoint has its own title, so stop leaves a Show all pin alone", function()
-		local ns, _, game = adapterHarness()
-		local A = ns.Goals.DirectionsAdapter
-		game.player = { x = 0, y = 0, inst = 1 }
-		installTomTom(game)
-		installGoal(ns, "g1", { { at = loc(10, 5000, 2500), label = "Boss" } })
-		assert.equal(1, A.showAll("g1"))
-		local pin = game.tomtom.added[1]
-		assert.is_true(A.start("g1"))
-		assert.equal(2, #game.tomtom.added)
-		local routeUid = game.tomtom.added[2]
-		assert.not_equal(pin, routeUid)
-		A.stop()
-		assert.same({ routeUid }, game.tomtom.removed)
-	end)
+		it("the route waypoint has its own title, so stop leaves a Show all pin alone", function()
+			local ns, _, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installTomTom(game)
+			installGoal(ns, "g1", { { at = loc(10, 5000, 2500), label = "Boss" } })
+			assert.equal(1, A.showAll("g1"))
+			local pin = game.tomtom.added[1]
+			assert.is_true(A.start("g1"))
+			assert.equal(2, #game.tomtom.added)
+			local routeUid = game.tomtom.added[2]
+			assert.not_equal(pin, routeUid)
+			A.stop()
+			assert.same({ routeUid }, game.tomtom.removed)
+		end)
 
-	it("the TomTom title is plain text with a token shown as its name", function()
-		local ns, _, game = adapterHarness()
-		local A = ns.Goals.DirectionsAdapter
-		game.player = { x = 0, y = 0, inst = 1 }
-		installTomTom(game)
-		ns.Goals.Links.resolvers.item = function(id)
-			return "|T134:0|t |cffa335ee|Hitem:" .. id .. "|h[Sprocket]|h|r", true
-		end
-		installGoal(ns, "g1", { { at = loc(10, 5000, 2500), label = "Bring [item=12844] to the vendor" } })
-		assert.is_true(A.start("g1"))
-		assert.equal("Go: Bring Sprocket to the vendor", game.tomtom.added[1].title)
-		-- The leg keeps the text as written: the HUD renders it.
-		assert.equal("Bring [item=12844] to the vendor", A.active().leg[1].text)
-	end)
+		it("the TomTom title is plain text with a token shown as its name", function()
+			local ns, _, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installTomTom(game)
+			ns.Goals.Links.resolvers.item = function(id)
+				return "|T134:0|t |cffa335ee|Hitem:" .. id .. "|h[Sprocket]|h|r", true
+			end
+			installGoal(ns, "g1", { { at = loc(10, 5000, 2500), label = "Bring [item=12844] to the vendor" } })
+			assert.is_true(A.start("g1"))
+			assert.equal("Go: Bring Sprocket to the vendor", game.tomtom.added[1].title)
+			-- The leg keeps the text as written: the HUD renders it.
+			assert.equal("Bring [item=12844] to the vendor", A.active().leg[1].text)
+		end)
 
-	it("stop with no route leaves the player's own marker alone", function()
+		it("stop with no route leaves the player's own marker alone", function()
 			local ns, _, game, env = adapterHarness()
 			local A = ns.Goals.DirectionsAdapter
 			game.waypoint = { uiMapID = 10, position = { x = 0.1, y = 0.1 } }
@@ -1169,18 +1220,18 @@ describe("DirectionsAdapter", function()
 		end)
 
 		it("each tick reads the view model of the route's goal only", function()
-		local ns, mock, game, env = adapterHarness()
-		local A = ns.Goals.DirectionsAdapter
-		game.player = { x = 0, y = 0, inst = 1 }
-		installGoal(ns, "g1", { { at = loc(10, 9000, 9000) } })
-		installGoal(ns, "g2", { { at = loc(10, 1000, 1000) } })
-		assert.is_true(A.start("g1"))
-		mock.advance(1.5)
-		assert.is_true(#env.vmGoals >= 4)
-		for _, goalId in ipairs(env.vmGoals) do assert.equal("g1", goalId) end
-	end)
+			local ns, mock, game, env = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installGoal(ns, "g1", { { at = loc(10, 9000, 9000) } })
+			installGoal(ns, "g2", { { at = loc(10, 1000, 1000) } })
+			assert.is_true(A.start("g1"))
+			mock.advance(1.5)
+			assert.is_true(#env.vmGoals >= 4)
+			for _, goalId in ipairs(env.vmGoals) do assert.equal("g1", goalId) end
+		end)
 
-	it("tick leaves the marker alone while the route is unchanged", function()
+		it("tick leaves the marker alone while the route is unchanged", function()
 			local ns, mock, game, env = adapterHarness()
 			local A = ns.Goals.DirectionsAdapter
 			game.player = { x = 0, y = 0, inst = 1 }
@@ -1386,35 +1437,35 @@ describe("DirectionsAdapter", function()
 		end)
 
 		it("a route does not send the player back to the spot it started from", function()
-		local ns, mock, game = adapterHarness()
-		local A = ns.Goals.DirectionsAdapter
-		game.player = { x = 100, y = 100, inst = 1 }       -- standing at A
-		twoWaypoints(ns)
-		assert.is_true(A.start("g1"))
-		assert.equal(2, A.active().target.index)
-		assert.same({ [1] = true }, A.active().reached)
-		game.player = { x = 0, y = 0, inst = 1 }           -- leaves A: it is open again
-		mock.advance(0.5)
-		assert.equal(2, A.active().target.index)
-		game.player = { x = 900, y = 900, inst = 1 }       -- arrives at B
-		mock.advance(0.5)
-		assert.is_nil(A.active())
-	end)
+			local ns, mock, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 100, y = 100, inst = 1 }       -- standing at A
+			twoWaypoints(ns)
+			assert.is_true(A.start("g1"))
+			assert.equal(2, A.active().target.index)
+			assert.same({ [1] = true }, A.active().reached)
+			game.player = { x = 0, y = 0, inst = 1 }           -- leaves A: it is open again
+			mock.advance(0.5)
+			assert.equal(2, A.active().target.index)
+			game.player = { x = 900, y = 900, inst = 1 }       -- arrives at B
+			mock.advance(0.5)
+			assert.is_nil(A.active())
+		end)
 
-	it("a route started at the goal-level location does not return to it", function()
-		local ns, mock, game = adapterHarness()
-		local A = ns.Goals.DirectionsAdapter
-		game.player = { x = 400, y = 400, inst = 1 }
-		installGoal(ns, "g1", { { at = loc(10, 9000, 9000), label = "B" } }, loc(10, 4000, 4000))
-		assert.is_true(A.start("g1"))
-		assert.equal(1, A.active().target.index)
-		assert.same({ at = true }, A.active().reached)
-		game.player = { x = 900, y = 900, inst = 1 }
-		mock.advance(0.5)
-		assert.is_nil(A.active())
-	end)
+		it("a route started at the goal-level location does not return to it", function()
+			local ns, mock, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 400, y = 400, inst = 1 }
+			installGoal(ns, "g1", { { at = loc(10, 9000, 9000), label = "B" } }, loc(10, 4000, 4000))
+			assert.is_true(A.start("g1"))
+			assert.equal(1, A.active().target.index)
+			assert.same({ at = true }, A.active().reached)
+			game.player = { x = 900, y = 900, inst = 1 }
+			mock.advance(0.5)
+			assert.is_nil(A.active())
+		end)
 
-	it("the reached memory clears on a zone change", function()
+		it("the reached memory clears on a zone change", function()
 			local ns, mock, game = adapterHarness()
 			local A = ns.Goals.DirectionsAdapter
 			game.player = { x = 0, y = 0, inst = 1 }
@@ -1478,6 +1529,40 @@ describe("DirectionsAdapter", function()
 			mock.advance(0.5)
 			assert.equal(2, A.active().target.index)
 			assert.equal(0.5, game.waypoint.position.x)
+		end)
+
+		it("a tick remembers a location the player passes through and leaves the marker alone", function()
+			local ns, mock, game, env = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			twoWaypoints(ns)
+			assert.is_true(A.start("g1", 2))                   -- guided to B, A lies on the way
+			local sets, rerenders = game.setCalls, env.rerenders
+			game.player = { x = 100, y = 100, inst = 1 }       -- passes through A
+			mock.advance(0.5)
+			assert.equal(2, A.active().target.index)
+			assert.same({ [1] = true }, A.active().reached)
+			assert.equal(sets, game.setCalls)
+			assert.equal(rerenders, env.rerenders)
+			assert.equal(0, game.clearCalls)
+		end)
+
+		it("a route does not send the player back to a location it passed through", function()
+			local ns, mock, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			twoWaypoints(ns)
+			assert.is_true(A.start("g1", 2))
+			game.player = { x = 100, y = 100, inst = 1 }       -- passes through A
+			mock.advance(0.5)
+			game.player = { x = 500, y = 500, inst = 1 }       -- A is open again behind the player
+			mock.advance(0.5)
+			assert.equal(2, A.active().target.index)
+			game.player = { x = 900, y = 900, inst = 1 }       -- arrives at B
+			mock.advance(0.5)
+			assert.is_nil(A.active())
+			assert.is_nil(game.waypoint)
+			assert.equal(0, liveTimers(mock))
 		end)
 	end)
 

@@ -19,7 +19,8 @@ ns = ns or {}
 --             they are open again: a waypoint step goes not done once the player walks
 --             off, and without this two open locations would loop. The adapter clears
 --             the set on a zone change. A new route starts with the locations the player
---             stands at (Directions.arrivedLocations), so it never leads back to them.
+--             stands at (Directions.arrivedLocations), so it never leads back to them, and
+--             advance adds each open location the player passes through the same way.
 -- ===========================================================================
 
 ns.Goals = ns.Goals or {}
@@ -171,11 +172,16 @@ local function resultsPending(entry, unsupported)
 	return false
 end
 
-local function withReached(reached, target)
-	local out = {}
+-- A copy of `reached` with the keys of `extra` added, and whether any key is new.
+local function merged(reached, extra)
+	local out, grew = {}, false
 	for key in pairs(reached) do out[key] = true end
-	out[reachedKey(target)] = true
-	return out
+	for key in pairs(extra) do
+		if not out[key] then
+			out[key], grew = true, true
+		end
+	end
+	return out, grew
 end
 
 -- The open locations whose arrival rule is met where the player stands, as a reached
@@ -225,16 +231,22 @@ function Directions.stepControl(step, unsupported)
 		and not Directions.isUnsupported(step.index, unsupported or {})
 end
 
+-- Every open location whose arrival rule is met joins the route's reached set, not only
+-- the target (B10): a location the player passes through is not guided back to. A route
+-- that stays on its target but reached a new location comes back as a copy that shares
+-- the target and the leg, so a caller sees "same target" by comparing `target`.
 function Directions.advance(route, goal, entry, unsupported, here, resolve, canPlace)
 	resolve = Directions.memoize(resolve)
 	local target = route.target
-	local reached = route.reached or {}
 	if resultsPending(entry, unsupported) then return route end
 	local arrived = Directions.arrived(target.at, here, resolve)
+	local passed = Directions.arrivedLocations(goal, entry, unsupported, here, resolve)
+	if arrived then passed[reachedKey(target)] = true end
+	local reached, grew = merged(route.reached or {}, passed)
 	if stillOpen(target, goal, entry, unsupported, here, resolve, reached, canPlace) and not arrived then
-		return route
+		if not grew then return route end
+		return { goalId = route.goalId, target = target, leg = route.leg, reached = reached }
 	end
-	if arrived then reached = withReached(reached, target) end
 	local nextTarget = Directions.pickTarget(goal, entry, unsupported, here, resolve, nil, reached, canPlace)
 	if not nextTarget then return nil end
 	return {
