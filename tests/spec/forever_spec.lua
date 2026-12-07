@@ -568,6 +568,32 @@ describe("/tiw on Forever", function()
 		assert.truthy(missing:find(" Enum.BagIndex ", 1, true))
 	end)
 
+	it("here prints the adapter's location text", function()
+		local ns = bootForever()
+		ns.Goals = { DirectionsAdapter = { hereText = function() return "at = { map = 2339, x = 5380, y = 4120 }" end } }
+		assert.same({ "at = { map = 2339, x = 5380, y = 4120 }" }, run("here"))
+	end)
+
+	it("here says directions are unavailable when the adapter is absent", function()
+		bootForever()
+		local lines = run("here")
+		assert.equal(1, #lines)
+		assert.truthy(lines[1]:find("not available", 1, true))
+	end)
+
+	it("probe lists the marker APIs the directions adapter calls when the client lacks them", function()
+		bootForever()
+		_G.C_SuperTrack, _G.UiMapPoint, _G.UnitPosition = nil, nil, nil
+		_G.C_Map.CanSetUserWaypointOnMap = nil
+		local lines = run("probe")
+		local im = find(lines, "^missing APIs %(%d+%): ")
+		local missing = " " .. table.concat(lines, " ", im) .. " "
+		assert.truthy(missing:find(" C_SuperTrack.SetSuperTrackedUserWaypoint ", 1, true))
+		assert.truthy(missing:find(" UiMapPoint.CreateFromCoordinates ", 1, true))
+		assert.truthy(missing:find(" UnitPosition ", 1, true))
+		assert.truthy(missing:find(" C_Map.CanSetUserWaypointOnMap ", 1, true))
+	end)
+
 	it("probe prints rejected events (n) when the client refuses an inventory event", function()
 		bootForever()
 		local create = _G.CreateFrame

@@ -285,6 +285,66 @@ local function onWheel(_, delta) doScroll(delta) end
 local headers, lines = {}, {}   -- widget pools
 local hCount, lCount = 0, 0      -- cursors into the pools per rebuild
 
+-- The Directions controls. Both surfaces press the same way: Stop ends the route,
+-- anything else starts one. `self` carries goalId, stepIndex (a step control) and action.
+function Panel.PressDirections(self)
+	local Adapter = ns.Goals.DirectionsAdapter
+	if not Adapter then return end
+	if self.action == "stop" then
+		Adapter.stop()
+		return
+	end
+	local started, why = Adapter.start(self.goalId, self.stepIndex)
+	if started then return end
+	if why == "map" then
+		print("|cff66ccff[TiW]|r The game cannot place a waypoint on the map of that location.")
+	else
+		print("|cff66ccff[TiW]|r No open location to guide to.")
+	end
+end
+
+local LINK_GAP = 4         -- space between a row's text and its Directions link
+local DIR_TIPS = {
+	start = "Guide to the nearest open location of this goal",
+	stop = "Stop the directions",
+	step = "Guide to this step",
+}
+
+-- A small text link on a pooled row. The row config sets its text, action and ids.
+local function newLink(parent)
+	local b = CreateFrame("Button", nil, parent)
+	b:RegisterForClicks("LeftButtonUp")
+	local label = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	label:SetPoint("RIGHT")
+	label:SetTextColor(0.5, 0.78, 1)
+	b.label = label
+	b:SetScript("OnClick", Panel.PressDirections)
+	b:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetText(DIR_TIPS[self.tip] or "", 1, 1, 1, 1, true)
+		GameTooltip:Show()
+	end)
+	b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	b:Hide()
+	return b
+end
+
+-- Show or hide a row's link. Returns the width it takes from the row's text.
+local function configLink(b, text, action, tip, goalId, stepIndex)
+	if not text then
+		b:Hide()
+		return 0
+	end
+	b.action, b.tip, b.goalId, b.stepIndex = action, tip, goalId, stepIndex
+	b.label:SetText(text)
+	local w = math.ceil(b.label:GetStringWidth())
+	b:ClearAllPoints()
+	b:SetPoint("TOPRIGHT", -2, -2)
+	b:SetSize(w, LINE_H - 2)
+	b:Show()
+	return w + LINK_GAP
+end
+
 local function tooltipShow(owner, text)
 	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
 	if ns.Goals.Links then ns.Goals.Links.setTooltip(GameTooltip, text)
@@ -361,6 +421,7 @@ local function newHeader()
 		GameTooltip:Show()
 	end)
 	b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	b.dir = newLink(b)
 	return b
 end
 
@@ -389,6 +450,7 @@ local function newLine()
 	local text = fr:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	text:SetJustifyH("LEFT"); text:SetJustifyV("TOP")
 	fr.text = text
+	fr.go = newLink(fr)
 
 	fr:SetScript("OnEnter", function(self) if self.tooltip then tooltipShow(self, self.tooltip) end end)
 	fr:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -423,7 +485,7 @@ local function setIcon(tex, icon)
 end
 
 -- A goal header row: chevron + optional icon + "name  n/m". Returns its height.
-local function configHeader(b, g, y, contentW)
+local function configHeader(b, g, y, contentW, control)
 	b.goalId = g.id
 	b.tooltip = g.tooltip
 	b.name = g.name
@@ -447,7 +509,15 @@ local function configHeader(b, g, y, contentW)
 	local nameColor = (g.state == "done") and "ff9d9d9d" or "ffffd100"
 	b.label:ClearAllPoints()
 	b.label:SetPoint("TOPLEFT", labelX, -1)
-	b.label:SetWidth(contentW - labelX - 2)
+	local linkW = 0
+	if control == "stop" then
+		linkW = configLink(b.dir, "Stop", "stop", "stop", g.id)
+	elseif control == "start" then
+		linkW = configLink(b.dir, "Directions", "start", "start", g.id)
+	else
+		configLink(b.dir)
+	end
+	b.label:SetWidth(contentW - labelX - 2 - linkW)
 	-- Resolve [item=…]/[currency=…]/… in the title too (the same way step lines do),
 	-- so a goal named "[item=257156] and …" shows the real icon + name.
 	local headerStr = "|c" .. nameColor .. tostring(g.name) .. "|r  |cff9d9d9d" .. count .. "|r"
@@ -463,7 +533,7 @@ end
 
 -- A step line: marker (dash, or green check when done) + optional icon + text.
 -- Done steps are dimmed; stale steps are amber. Returns the row height.
-local function configStep(fr, step, y, contentW)
+local function configStep(fr, step, y, contentW, goalId, unsupported)
 	local r = step.result
 	local done = r and r.done
 	fr.onClick = nil
@@ -482,9 +552,15 @@ local function configStep(fr, step, y, contentW)
 	-- "this quest OR the mount is collected"), so it stays off the label.
 	local count = (r and r.progress and r.max and r.max ~= 1)
 		and (r.progress .. "/" .. r.max .. " ") or ""
+	local linkW = 0
+	if ns.Goals.DirectionsAdapter and ns.Goals.Directions.stepControl(step, unsupported) then
+		linkW = configLink(fr.go, "Go", "start", "step", goalId, step.index)
+	else
+		configLink(fr.go)
+	end
 	fr.text:ClearAllPoints()
 	fr.text:SetPoint("TOPLEFT", textX, 0)
-	fr.text:SetWidth(contentW - textX - 2)
+	fr.text:SetWidth(contentW - textX - 2 - linkW)
 	if ns.Goals.Links then ns.Goals.Links.render(fr, fr.text, count .. tostring(step.label))
 	else fr.text:SetText(count .. tostring(step.label)) end
 	if done then
@@ -508,7 +584,7 @@ end
 -- A clickable "… N more" / "show less" row that previews vs expands a goal's long
 -- step list. Styled like the muted "Next:" hint; toggles the per-goal expand state.
 local function configMore(fr, goalId, label, y, contentW)
-	fr.check:Hide(); fr.mark:Hide(); fr.icon:Hide()
+	fr.check:Hide(); fr.mark:Hide(); fr.icon:Hide(); fr.go:Hide()
 	fr.tooltip = nil
 	fr.onClick = function() toggleStepsExpanded(goalId); rebuild() end
 	fr:EnableMouse(true)
@@ -526,12 +602,13 @@ end
 
 -- A plain text row (empty state, next-character hint): no marker/icon. Returns height.
 local function configText(fr, str, x, cr, cg, cb, y, contentW)
-	fr.check:Hide(); fr.mark:Hide(); fr.icon:Hide()
+	fr.check:Hide(); fr.mark:Hide(); fr.icon:Hide(); fr.go:Hide()
 	fr.tooltip = nil; fr.onClick = nil; fr:EnableMouse(false)
 	fr.text:ClearAllPoints()
 	fr.text:SetPoint("TOPLEFT", x, 0)
 	fr.text:SetWidth(contentW - x - 2)
-	fr.text:SetText(str)
+	if ns.Goals.Links then ns.Goals.Links.render(fr, fr.text, str)
+	else fr.text:SetText(str) end
 	fr.text:SetTextColor(cr, cg, cb)
 
 	local h = math.max(LINE_H, math.ceil(fr.text:GetStringHeight()) + 2)
@@ -594,8 +671,17 @@ function rebuild()
 		y = y - configText(acquireLine(),
 			"no pinned goals — /tiw goal list", 0, 0.5, 0.5, 0.5, y, contentW)
 	else
+		local Adapter = ns.Goals.DirectionsAdapter
+		local route = Adapter and Adapter.active()
 		for _, g in ipairs(vm.goals) do
-			y = y - configHeader(acquireHeader(), g, y, contentW)
+			local rec = ns.Goals.Store.get(g.id)
+			local unsupported = rec and rec.state.unsupported
+			local control = Adapter and ns.Goals.Directions.controls(g, route, false, unsupported).goal
+			y = y - configHeader(acquireHeader(), g, y, contentW, control)
+			if control == "stop" and route.leg[1] then
+				y = y - configText(acquireLine(), "Go: " .. tostring(route.leg[1].text),
+					INDENT, 0.6, 0.9, 0.6, y, contentW)
+			end
 			if not isCollapsed(g.id, g.state == "done") then
 				-- Long step lists preview the first few; the rest hide behind a
 				-- clickable "… N more" row (per-goal expand).
@@ -604,7 +690,7 @@ function rebuild()
 				local expanded = isStepsExpanded(g.id)
 				local shown = (n > limit and not expanded) and limit or n
 				for i = 1, shown do
-					y = y - configStep(acquireLine(), g.steps[i], y, contentW)
+					y = y - configStep(acquireLine(), g.steps[i], y, contentW, g.id, unsupported)
 				end
 				if n > limit then
 					local label = expanded and "show less"

@@ -818,3 +818,188 @@ describe("Presenter.matrix — partial / multi-step aggregate", function()
 		assert.equal(2, c.total)
 	end)
 end)
+
+-- ===========================================================================
+-- Non-counting steps (`countsTowardGoal = false`), `at`, goalEntryFor
+-- ===========================================================================
+
+describe("Presenter — steps that do not count toward the goal", function()
+	local function withNocount(ns)
+		ns.Goals.Registry.register("nocount", {
+			events = {},
+			countsTowardGoal = false,
+			validate = function() return true end,
+			evaluate = function() return { done = false } end,
+		})
+	end
+
+	local function gNoCount()
+		return { v = 1, id = "g:nc", rev = 1, name = "NC", scope = "perchar",
+			at = { map = 2248, x = 5000, y = 4000 },
+			steps = {
+				{ label = "Real", evaluator = "flag", params = { quest = 1 } },
+				{ label = "Go there", evaluator = "nocount", params = {},
+				  at = { map = 2248, x = 1200, y = 3400, enter = 2501 } },
+			} }
+	end
+
+	local function flatNC(realDone)
+		return {
+			row("g:nc", 1, "Real", { done = realDone }),
+			row("g:nc", 2, "Go there", { done = false }),
+		}
+	end
+
+	it("current character: the goal is done when the counted step is done", function()
+		local ns = harness()
+		withNocount(ns)
+		ns.Goals.Store.install(gNoCount())
+		local entry = ns.Goals.Presenter.library(flatNC(true)).available[1]
+		assert.equal("done", entry.state)
+		assert.equal(1, entry.done)
+		assert.equal(1, entry.total)
+		assert.equal(2, #entry.steps)             -- the waypoint still shows
+	end)
+
+	it("matrix current column ignores the non-counting step", function()
+		local ns = harness()
+		withNocount(ns)
+		ns.Goals.Store.install(gNoCount())
+		local c = ns.Goals.Presenter.matrix(flatNC(true)).goals[1].cells[ME]
+		assert.equal("done", c.state)
+		assert.equal(1, c.total)
+	end)
+
+	it("offline alt column ignores the non-counting step", function()
+		local ns = harness()
+		withNocount(ns)
+		seedAlt(ns, "Aaa-Realm", { quests = "1" })
+		ns.Goals.Store.install(gNoCount())
+		local c = ns.Goals.Presenter.matrix({}).goals[1].cells["Aaa-Realm"]
+		assert.equal("done", c.state)
+		assert.equal(1, c.total)
+	end)
+
+	it("an alt that finished the counted step is not the nextAlt", function()
+		local ns = harness()
+		withNocount(ns)
+		seedAlt(ns, "Aaa-Realm", { quests = "1" })
+		ns.Goals.Store.install(gNoCount())
+		ns.Goals.Store.setPinned("g:nc", true)
+		local entry = ns.Goals.Presenter.pinned(flatNC(false)).goals[1]
+		assert.is_nil(entry.nextAlt)
+	end)
+
+	it("an alt that has not finished the counted step is the nextAlt", function()
+		local ns = harness()
+		withNocount(ns)
+		seedAlt(ns, "Aaa-Realm", { quests = "" })
+		ns.Goals.Store.install(gNoCount())
+		ns.Goals.Store.setPinned("g:nc", true)
+		local entry = ns.Goals.Presenter.pinned(flatNC(false)).goals[1]
+		assert.equal("Aaa-Realm", entry.nextAlt)
+	end)
+
+	it("goalChars counts only the counted step", function()
+		local ns = harness()
+		withNocount(ns)
+		ns.Goals.Store.install(gNoCount())
+		local cols = ns.Goals.Presenter.goalChars(flatNC(true), "g:nc")
+		assert.equal("done", cols[1].state)
+		assert.equal(1, cols[1].total)
+	end)
+
+	it("a goal with only non-counting steps has no counted steps", function()
+		local ns = harness()
+		withNocount(ns)
+		local g = gNoCount()
+		g.steps = { g.steps[2] }
+		ns.Goals.Store.install(g)
+		local entry = ns.Goals.Presenter.library({
+			row("g:nc", 1, "Go there", { done = false }),
+		}).available[1]
+		assert.equal(0, entry.total)
+		assert.equal(1, #entry.steps)
+	end)
+end)
+
+describe("Presenter — at on goal and step entries", function()
+	it("carries the goal's at and each step's at", function()
+		local ns = harness()
+		local g = { v = 1, id = "g:at", rev = 1, name = "At", scope = "perchar",
+			at = { map = 2248, x = 5000, y = 4000 },
+			steps = {
+				{ label = "A", evaluator = "flag", params = { quest = 1 },
+				  at = { map = 2248, x = 1200, y = 3400, enter = 2501 } },
+				{ label = "B", evaluator = "flag", params = { quest = 2 } },
+			} }
+		ns.Goals.Store.install(g)
+		local entry = ns.Goals.Presenter.library({
+			row("g:at", 1, "A", { done = false }),
+			row("g:at", 2, "B", { done = false }),
+		}).available[1]
+		assert.same({ map = 2248, x = 5000, y = 4000 }, entry.at)
+		assert.same({ map = 2248, x = 1200, y = 3400, enter = 2501 }, entry.steps[1].at)
+		assert.is_nil(entry.steps[2].at)
+	end)
+end)
+
+describe("Presenter.goalEntryFor", function()
+	local function gTwo()
+		return { v = 1, id = "g:two", rev = 1, name = "Two", scope = "perchar",
+			at = { map = 2248, x = 5000, y = 4000 },
+			steps = {
+				{ label = "A", evaluator = "flag", params = { quest = 1 },
+				  at = { map = 2248, x = 1200, y = 3400 } },
+				{ label = "B", evaluator = "flag", params = { quest = 2 } },
+			} }
+	end
+
+	it("builds the current character's entry for one goal", function()
+		local ns = harness()
+		ns.Goals.Store.install(gTwo())
+		ns.Goals.Store.install(gCrests())
+		local entry = ns.Goals.Presenter.goalEntryFor({
+			row("g:two", 2, "B", { done = false }),
+			row("g:two", 1, "A", { done = true }),
+			row("g:crests", 1, "Cap", { done = false }),
+		}, "g:two")
+		assert.equal("g:two", entry.id)
+		assert.equal("partial", entry.state)
+		assert.equal(1, entry.done)
+		assert.equal(2, entry.total)
+		assert.same({ map = 2248, x = 5000, y = 4000 }, entry.at)
+		assert.equal(2, #entry.steps)
+		assert.equal(1, entry.steps[1].index)       -- step order, not row order
+		assert.equal("A", entry.steps[1].label)
+		assert.is_false(entry.steps[1].ignored)
+		assert.same({ done = true }, entry.steps[1].result)
+		assert.same({ map = 2248, x = 1200, y = 3400 }, entry.steps[1].at)
+	end)
+
+	it("applies goal-level done like the other surfaces", function()
+		local ns = harness({ mount = COLLECTED })
+		ns.Goals.Store.install(gFarm())
+		local entry = ns.Goals.Presenter.goalEntryFor({
+			row("g:farm", 1, "Kill LK", { done = false }),
+		}, "g:farm")
+		assert.equal("done", entry.state)
+		assert.same({ done = true }, entry.steps[1].result)
+	end)
+
+	it("is nil for a goal that is not installed", function()
+		local ns = harness()
+		assert.is_nil(ns.Goals.Presenter.goalEntryFor({
+			row("g:two", 1, "A", { done = false }),
+		}, "g:two"))
+	end)
+
+	it("is nil for an installed goal with no rows in the view model", function()
+		local ns = harness()
+		ns.Goals.Store.install(gTwo())
+		ns.Goals.Store.install(gCrests())
+		assert.is_nil(ns.Goals.Presenter.goalEntryFor({
+			row("g:crests", 1, "Cap", { done = false }),
+		}, "g:two"))
+	end)
+end)

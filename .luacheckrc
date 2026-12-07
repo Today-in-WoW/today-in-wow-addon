@@ -29,6 +29,8 @@ read_globals = {
 	"C_UIWidgetManager", "C_DateAndTime", "Enum",
 	"WorldMapFrame", "hooksecurefunc", "EventUtil", "CovenantMissionFrame",
 	"C_Item", "C_ToyBox",
+	"C_SuperTrack", "UiMapPoint", "CreateVector2D", "UnitPosition",   -- goals/directions_adapter.lua: marker, world position, player position
+	"TomTom",                                  -- goals/directions_adapter.lua: optional arrow addon, checked per call
 	"C_Container",                             -- goals/substrate.lua: bag and bank inventory scan
 	"GetItemCount",                            -- goals/evaluators/item.lua: fallback when C_Item.GetItemCount is missing
 	"GetNumLootItems", "GetLootSlotType", "GetLootSlotLink", "GetLootSlotInfo", "GetLootSourceInfo",

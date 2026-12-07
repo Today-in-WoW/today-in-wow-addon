@@ -703,6 +703,8 @@ local MARK = {
 	pending = "Interface\\COMMON\\Indicator-Gray",
 }
 
+local STEP_GO_W = 66   -- width of a step row's Directions button
+
 local function newStepRow(parent)
 	local fr = CreateFrame("Frame", nil, parent)
 	local rowbg = fr:CreateTexture(nil, "BACKGROUND")
@@ -753,6 +755,13 @@ local function newStepRow(parent)
 	fr.sub = sub
 	local prog = fr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	fr.prog = prog
+	-- Directions to this step; shown by configStep only for an open step with a location.
+	local go = makeGhostButton(fr, "Directions")
+	go:SetSize(STEP_GO_W, 18)
+	go:SetPoint("TOPRIGHT", -2, -1)
+	go:SetScript("OnClick", function() ns.Goals.UIPanel.PressDirections(go) end)
+	go:Hide()
+	fr.go = go
 	return fr
 end
 
@@ -777,6 +786,14 @@ local function configStep(fr, step, y, width, size, active)
 	fr.stepIndex = step.index
 	fr.cb:SetChecked(not ignored)
 
+	-- Directions to this step: an open step with a location, on a client with markers.
+	local rec = ns.Goals.Store.get(fr.goalId)
+	local showGo = ns.Goals.DirectionsAdapter ~= nil
+		and ns.Goals.Directions.stepControl(step, rec and rec.state.unsupported)
+	fr.go.goalId, fr.go.stepIndex = fr.goalId, step.index
+	fr.go:SetShown(showGo)
+	local goW = showGo and (STEP_GO_W + 4) or 0
+
 	local bar = done and GREEN or (active and GOLD) or (stale and AMBER) or { 1, 1, 1, 0.10 }
 	fr.bar:SetColorTexture(bar[1], bar[2], bar[3], bar[4] or 1)
 	fr.rowbg:SetShown(active)
@@ -791,7 +808,7 @@ local function configStep(fr, step, y, width, size, active)
 	fr.label:SetFont(file, size, flags)
 	fr.label:ClearAllPoints()
 	fr.label:SetPoint("TOPLEFT", size + 18 + STEP_CB_SHIFT, -1)
-	fr.label:SetWidth(width - size - 70 - STEP_CB_SHIFT)
+	fr.label:SetWidth(width - size - 70 - STEP_CB_SHIFT - goW)
 	if ns.Goals.Links then ns.Goals.Links.render(fr, fr.label, tostring(step.label))
 	else fr.label:SetText(tostring(step.label)) end
 	if ignored then fr.label:SetTextColor(0.42, 0.42, 0.45)
@@ -824,7 +841,7 @@ local function configStep(fr, step, y, width, size, active)
 	-- (see ui_panel), so it is skipped here too.
 	if (not ignored) and r and r.progress and r.max ~= 1 then
 		fr.prog:ClearAllPoints()
-		fr.prog:SetPoint("TOPRIGHT", -2, -2)
+		fr.prog:SetPoint("TOPRIGHT", -2 - goW, -2)
 		local pcol = done and GREEN or GOLD
 		fr.prog:SetText("|c" .. hex(pcol) .. tostring(r.progress) .. "/" .. tostring(r.max or "?") .. "|r")
 		fr.prog:Show()
@@ -884,6 +901,21 @@ end
 -- ---------------------------------------------------------------------------
 -- Right-hand detail panel.
 -- ---------------------------------------------------------------------------
+local FOOT_H = 28       -- footer row: Export + Remove
+local FOOT_DIR_H = 26   -- the extra row above it: Directions / Stop + Show all on map
+
+-- The detail scroll sits above the footer. The footer is one row, or two while the
+-- Directions row shows, so renderDetail re-anchors the scroll when that changes.
+local function anchorDetailScroll(G)
+	local inset = FOOT_H + (G.dirRow and FOOT_DIR_H or 0)
+	G.dScroll.sf:ClearAllPoints()
+	G.dScroll.sf:SetPoint("TOPLEFT", 2, -54)
+	G.dScroll.sf:SetPoint("BOTTOMRIGHT", G.detail, "BOTTOMRIGHT", -10, inset)
+	G.dScroll.sb:ClearAllPoints()
+	G.dScroll.sb:SetPoint("TOPRIGHT", G.detail, "TOPRIGHT", -2, -54)
+	G.dScroll.sb:SetPoint("BOTTOMRIGHT", G.detail, "BOTTOMRIGHT", -2, inset)
+end
+
 function renderDetail(entry)
 	local G = frame and frame.goals
 	if not G then return end
@@ -891,11 +923,25 @@ function renderDetail(entry)
 		G.dTitle:Hide(); G.dCat:Hide(); G.badge:Hide(); G.statusCap:Hide()
 		G.dScroll.sf:Hide(); G.dScroll.sb:Hide()
 		G.exportBtn:Hide(); G.removeBtn:Hide()
+		G.dirBtn:Hide(); G.showAllBtn:Hide()
+		G.dirRow = false
+		anchorDetailScroll(G)
 		G.dHint:Show()
 		return
 	end
 	G.dHint:Hide()
 	G.dScroll.sf:Show()
+
+	-- Goal-level Directions / Stop and Show all on map (D6, D7). They sit on their own
+	-- footer row, so the scroll above is re-anchored before its content is laid out.
+	local control = { showAll = false }
+	if ns.Goals.DirectionsAdapter then
+		local rec = ns.Goals.Store.get(entry.id)
+		control = ns.Goals.Directions.controls(entry, ns.Goals.DirectionsAdapter.active(),
+			ns.Goals.DirectionsAdapter.hasTomTom(), rec and rec.state.unsupported)
+	end
+	G.dirRow = control.goal ~= nil
+	anchorDetailScroll(G)
 
 	-- Header: title + category breadcrumb.
 	if ns.Goals.Links then ns.Goals.Links.render(G.detail, G.dTitle, entry.name)
@@ -982,6 +1028,12 @@ function renderDetail(entry)
 	G.exportBtn.goalId = entry.id
 	G.removeBtn.goalId, G.removeBtn.goalName = entry.id, entry.name
 	G.exportBtn:Show(); G.removeBtn:Show()
+
+	G.dirBtn.goalId, G.dirBtn.action = entry.id, control.goal
+	G.dirBtn.label:SetText(control.goal == "stop" and "Stop" or "Directions")
+	G.dirBtn:SetShown(control.goal ~= nil)
+	G.showAllBtn.goalId = entry.id
+	G.showAllBtn:SetShown(control.showAll)
 end
 
 function selectGoal(id)
@@ -2228,6 +2280,21 @@ local function buildGoalsTab(pane)
 	end)
 	G.removeBtn:Hide()
 
+	G.dirBtn = makeGhostButton(detail, "Directions")
+	G.dirBtn:SetSize(86, 22)
+	G.dirBtn:SetPoint("BOTTOMLEFT", 2, FOOT_H)
+	G.dirBtn:SetScript("OnClick", function(self) ns.Goals.UIPanel.PressDirections(self) end)
+	G.dirBtn:Hide()
+
+	G.showAllBtn = makeGhostButton(detail, "Show all on map")
+	G.showAllBtn:SetSize(110, 22)
+	G.showAllBtn:SetPoint("LEFT", G.dirBtn, "RIGHT", 4, 0)
+	G.showAllBtn:SetScript("OnClick", function(self)
+		local Adapter = ns.Goals.DirectionsAdapter
+		if Adapter then Adapter.showAll(self.goalId) end
+	end)
+	G.showAllBtn:Hide()
+
 	pane.G = G
 	frame.goals = G
 end
@@ -2580,12 +2647,7 @@ local function relayoutGoals()
 	G.detail:SetPoint("BOTTOMRIGHT", 0, 0)
 
 	-- Detail scroll sits below the header block, above the footer buttons.
-	G.dScroll.sf:ClearAllPoints()
-	G.dScroll.sf:SetPoint("TOPLEFT", 2, -54)
-	G.dScroll.sf:SetPoint("BOTTOMRIGHT", G.detail, "BOTTOMRIGHT", -10, 28)
-	G.dScroll.sb:ClearAllPoints()
-	G.dScroll.sb:SetPoint("TOPRIGHT", G.detail, "TOPRIGHT", -2, -54)
-	G.dScroll.sb:SetPoint("BOTTOMRIGHT", G.detail, "BOTTOMRIGHT", -2, 28)
+	anchorDetailScroll(G)
 	G.dScroll.sc:SetWidth(G.dScroll.sf:GetWidth())
 end
 

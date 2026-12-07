@@ -160,7 +160,9 @@ local PROBE_APIS = {
 	"C_Item.GetItemCount", "C_Item.GetItemInfo", "C_Item.GetItemInfoInstant", "C_Item.RequestLoadItemDataByID",
 	"C_Loot.IsLegacyLootModeEnabled",
 	"C_MajorFactions.GetCurrentRenownLevel", "C_MajorFactions.GetMajorFactionData",
-	"C_Map.GetBestMapForUnit", "C_Map.GetMapChildrenInfo", "C_Map.GetMapInfo",
+	"C_Map.CanSetUserWaypointOnMap", "C_Map.ClearUserWaypoint", "C_Map.GetBestMapForUnit",
+	"C_Map.GetMapChildrenInfo", "C_Map.GetMapInfo", "C_Map.GetPlayerMapPosition",
+	"C_Map.GetWorldPosFromMapPos", "C_Map.SetUserWaypoint",
 	"C_MountJournal.GetMountIDs", "C_MountJournal.GetMountInfoByID",
 	"C_MythicPlus.RequestMapInfo",
 	"C_PartyInfo.GetLootMethod",
@@ -184,10 +186,11 @@ local PROBE_APIS = {
 	"C_Reputation.IsMajorFaction",
 	"C_Secrets.HasSecretRestrictions",
 	"C_Spell.GetSpellInfo", "C_Spell.GetSpellLink",
+	"C_SuperTrack.SetSuperTrackedUserWaypoint",
 	"C_TaskQuest.GetQuestInfoByQuestID", "C_TaskQuest.GetQuestsOnMap",
 	"C_TaskQuest.GetQuestTimeLeftMinutes", "C_TaskQuest.GetQuestTimeLeftSeconds",
 	"C_TaskQuest.IsActive", "C_TaskQuest.RequestPreloadRewardData",
-	"C_Timer.After",
+	"C_Timer.After", "C_Timer.NewTicker",
 	"C_ToyBox.GetNumToys", "C_ToyBox.GetToyFromIndex", "C_ToyBox.GetToyInfo",
 	"C_TradeSkillUI.GetAllProfessionTradeSkillLines", "C_TradeSkillUI.GetProfessionInfoBySkillLineID",
 	"C_TransmogCollection.GetAllAppearanceSources", "C_TransmogCollection.GetCategoryAppearances",
@@ -210,7 +213,7 @@ local PROBE_APIS = {
 	-- Blizzard_GarrisonUI, and bare GetAddOnMetadata (a fallback for
 	-- C_AddOns.GetAddOnMetadata) is gone from modern retail. GetItemCount is the
 	-- fallback for C_Item.GetItemCount and is in neither client's API docs.
-	"BNConnected", "BNGetInfo", "CovenantMissionFrame", "CreateColor", "CreateFrame",
+	"BNConnected", "BNGetInfo", "CovenantMissionFrame", "CreateColor", "CreateFrame", "CreateVector2D",
 	"CreateSettingsListSectionHeaderInitializer", "debugprofilestop", "GameTooltip",
 	"GetAchievementCriteriaInfo", "GetAchievementCriteriaInfoByID", "GetAchievementInfo",
 	"GetAchievementNumCriteria", "GetActiveQuestID", "GetAddOnMetadata", "GetAvailableQuestID",
@@ -228,7 +231,8 @@ local PROBE_APIS = {
 	"RAID_CLASS_COLORS", "RequestRaidInfo", "RequestRatedInfo", "RequestTimePlayed", "SlashCmdList",
 	"StaticPopup_Show", "StaticPopupDialogs", "UIParent", "UISpecialFrames", "UnitClass",
 	"UnitFactionGroup", "UnitFullName", "UnitGUID", "UnitIsDead", "UnitIsTapDenied", "UnitLevel",
-	"UnitName", "UnitRace", "UnitSex", "UnitThreatSituation", "WorldMapFrame",
+	"UiMapPoint.CreateFromCoordinates", "UnitName", "UnitPosition", "UnitRace", "UnitSex", "UnitThreatSituation",
+	"WorldMapFrame",
 }
 
 -- Events the inventory substrate and the item evaluator register. /tiw probe lists
@@ -247,6 +251,16 @@ local function outList(head, items)
 		line = line .. " " .. s
 	end
 	out(line)
+end
+
+-- /tiw here: the `at` text for the spot the player stands on, to paste into a goal.
+local function hereCmd()
+	local adapter = ns.Goals and ns.Goals.DirectionsAdapter
+	if adapter then
+		out(adapter.hereText())
+	else
+		out("directions are not available on this client (no map marker API)")
+	end
 end
 
 -- /tiw probe: the port check (which game, which markers, which key, what skipped
@@ -1399,6 +1413,8 @@ SlashCmdList["TIW"] = function(msg)
 		debugReport()
 	elseif msg == "probe" then
 		probe()
+	elseif msg == "here" then
+		hereCmd()
 	elseif msg == "collections" or msg == "col" then
 		collectionsReport()
 	elseif msg == "collect" then
@@ -1451,7 +1467,7 @@ SlashCmdList["TIW"] = function(msg)
 			out("trace on — one line per new record (persists across /reload)")
 		end
 	else
-		out("commands:  /tiw status  ·  /tiw debug  ·  /tiw probe  ·  /tiw collections  ·  /tiw collect  ·  /tiw export  ·  /tiw engine  ·  /tiw appr  ·  /tiw wq  ·  /tiw ql  ·  /tiw perks  ·  /tiw log  ·  /tiw trace  ·  /tiw goal  ·  /tiw consent  ·  /tiw options  ·  /tiw window reset")
+		out("commands:  /tiw status  ·  /tiw debug  ·  /tiw probe  ·  /tiw collections  ·  /tiw collect  ·  /tiw export  ·  /tiw engine  ·  /tiw appr  ·  /tiw wq  ·  /tiw ql  ·  /tiw perks  ·  /tiw log  ·  /tiw trace  ·  /tiw here  ·  /tiw goal  ·  /tiw consent  ·  /tiw options  ·  /tiw window reset")
 	end
 end
 

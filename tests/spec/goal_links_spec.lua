@@ -99,3 +99,33 @@ describe("Links.setTooltip", function()
 		assert.is_truthy(calls.text)
 	end)
 end)
+
+describe("Links.plain", function()
+	local markup = {
+		item = function(id) return "|T134:0|t |cffa335ee|Hitem:" .. id .. "|h[Sprocket]|h|r", true end,
+		quest = function(id) return "|cffffff00|Hquest:" .. id .. "|h[A Quest]|h|r", true end,
+		currency = function(id) return "currency " .. id, false end,
+		spell = function(id) return "|T9:0|t " .. "|Hspell:" .. id .. "|h[Bolt]|h", true end,
+	}
+
+	it("shows each token as its plain name", function()
+		local Links = loadLinks()
+		assert.equal("Bring Sprocket and A Quest and Bolt to the vendor",
+			Links.plain("Bring [item=12844] and [quest=5] and [spell=7] to the vendor", markup))
+	end)
+
+	it("keeps a name that is still loading as the resolver gave it", function()
+		local Links = loadLinks()
+		assert.equal("Spend currency 3", Links.plain("Spend [currency=3]", markup))
+	end)
+
+	it("leaves text with no token and an unknown token alone", function()
+		local Links = loadLinks()
+		assert.equal("Go [there] to [widget=5]", Links.plain("Go [there] to [widget=5]", markup))
+	end)
+
+	it("passes a non-string through", function()
+		local Links = loadLinks()
+		assert.is_nil(Links.plain(nil, markup))
+	end)
+end)

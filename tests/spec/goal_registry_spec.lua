@@ -151,3 +151,22 @@ describe("registry §4 unsupportedSteps — the import-time capability check", f
 		assert.same({}, R.unsupportedSteps(g))
 	end)
 end)
+
+describe("registry countsTowardGoal", function()
+	it("is true by default", function()
+		local R = loadRegistry()
+		R.register("fake", fakeDef())
+		assert.is_true(R.countsTowardGoal("fake"))
+	end)
+
+	it("is false when the def declares it false", function()
+		local R = loadRegistry()
+		R.register("nocount", fakeDef({ countsTowardGoal = false }))
+		assert.is_false(R.countsTowardGoal("nocount"))
+	end)
+
+	it("is true for an unknown evaluator", function()
+		local R = loadRegistry()
+		assert.is_true(R.countsTowardGoal("from_the_future"))
+	end)
+end)

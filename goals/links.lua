@@ -87,6 +87,18 @@ function Links.format(text, resolvers)
 	return out, allResolved
 end
 
+-- The text as plain characters, for a place that shows no game markup (a TomTom
+-- title): each token becomes the entity's name, with no icon, colour or link.
+function Links.plain(text, resolvers)
+	local out = Links.format(text, resolvers)
+	if type(out) ~= "string" then return out end
+	out = out:gsub("|H[^|]*|h%[?(.-)%]?|h", "%1")
+	out = out:gsub("|T[^|]*|t ?", "")
+	out = out:gsub("|c%x%x%x%x%x%x%x%x", "")
+	out = out:gsub("|r", "")
+	return out
+end
+
 -- Convenience for the display layer: set a FontString's text to the formatted
 -- string. Returns whether it fully resolved.
 function Links.apply(fs, text)

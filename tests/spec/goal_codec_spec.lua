@@ -285,6 +285,101 @@ describe("goal codec §2 date (seasonal gate)", function()
 	end)
 end)
 
+describe("at", function()
+	local AT = { map = 118, x = 5380, y = 8710 }
+
+	local function copy(t)
+		local out = {}
+		for k, v in pairs(t) do out[k] = v end
+		return out
+	end
+
+	-- A goal with `goalAt` on the goal and `stepAt` on its first step.
+	local function withAt(goalAt, stepAt)
+		local g = fixtures().invincible_farm
+		g.at = goalAt
+		g.steps[1].at = stepAt
+		return g
+	end
+
+	local function rejects(goal, message)
+		local Codec = loadCodec()
+		local got, err = Codec.decode(rawEncode(goal))
+		assert.is_nil(got)
+		assert.equal(message, err)
+		local str, eerr = Codec.encode(goal)
+		assert.is_nil(str)
+		assert.equal(message, eerr)
+	end
+
+	it("round-trips an at on the goal and on a step", function()
+		local Codec = loadCodec()
+		local stepAt = copy(AT)
+		stepAt.enter = 631
+		local g = withAt(copy(AT), stepAt)
+		assert.same(g, (Codec.decode(assert(Codec.encode(g)))))
+	end)
+
+	it("accepts the coordinate bounds", function()
+		local Codec = loadCodec()
+		local g = withAt({ map = 1, x = 0, y = 10000 }, nil)
+		assert.same(g, (Codec.decode(assert(Codec.encode(g)))))
+	end)
+
+	it("rejects an at that is not a table", function()
+		rejects(withAt("118", nil), "goal at must be a table")
+	end)
+
+	it("rejects an unknown key", function()
+		local at = copy(AT)
+		at.z = 1
+		rejects(withAt(at, nil), "goal at has an unknown key 'z'")
+	end)
+
+	it("rejects a missing map, x or y, in that order", function()
+		rejects(withAt(nil, { x = 5380, y = 8710 }), "step 1 at is missing 'map'")
+		rejects(withAt(nil, { map = 118, y = 8710 }), "step 1 at is missing 'x'")
+		rejects(withAt(nil, { map = 118, x = 5380 }), "step 1 at is missing 'y'")
+		rejects(withAt({}, nil), "goal at is missing 'map'")
+	end)
+
+	it("rejects a map that is not a positive integer", function()
+		for _, bad in ipairs({ 0, -3, 1.5, "118", true }) do
+			local at = copy(AT)
+			at.map = bad
+			rejects(withAt(at, nil), "goal at map must be a positive integer")
+		end
+	end)
+
+	it("rejects an x or y that is not an integer from 0 to 10000", function()
+		for _, bad in ipairs({ -1, 10001, 87.5, "5", true }) do
+			local at = copy(AT)
+			at.x = bad
+			rejects(withAt(at, nil), "goal at x must be an integer from 0 to 10000")
+			at = copy(AT)
+			at.y = bad
+			rejects(withAt(nil, at), "step 1 at y must be an integer from 0 to 10000")
+		end
+	end)
+
+	it("rejects an infinite map, enter, x or y", function()
+		-- Lua only: JSON has no infinity, so the shared vectors cannot hold it.
+		local inf = math.huge
+		rejects(withAt({ map = inf, x = 1, y = 1 }, nil), "goal at map must be a positive integer")
+		rejects(withAt({ map = 1, x = 1, y = 1, enter = inf }, nil), "goal at enter must be a positive integer")
+		rejects(withAt({ map = 1, x = inf, y = 1 }, nil), "goal at x must be an integer from 0 to 10000")
+		rejects(withAt({ map = 1, x = 1, y = -inf }, nil), "goal at y must be an integer from 0 to 10000")
+	end)
+
+	it("rejects an enter that is not a positive integer", function()
+		for _, bad in ipairs({ 0, -5, 1.5, "631", true }) do
+			local at = copy(AT)
+			at.enter = bad
+			rejects(withAt(nil, at), "step 1 at enter must be a positive integer")
+		end
+	end)
+end)
+
 describe("goal codec §8 guardrails", function()
 	it("rejects oversized input before inflating (MAX_INPUT)", function()
 		local Codec = loadCodec()

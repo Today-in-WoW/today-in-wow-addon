@@ -94,26 +94,34 @@ end
 -- step: the showif result must be confidently done (stale counts as not-done;
 -- an unevaluated condition hides too — the pre-first-pass state), `negate`
 -- flips it. Steps without showif are always visible (field omitted = true).
-local function buildViewModel()
+local function buildViewModel(goalId)
 	local vm = {}
 	for i = 1, #steps do
 		local ref = steps[i]
-		local visible = true
-		if ref.showRef then
-			local sr = results[ref.showRef]
-			local shown = sr ~= nil and sr.done == true
-			if ref.step.showif.negate then shown = not shown end
-			visible = shown
+		if not goalId or ref.id == goalId then
+			local visible = true
+			if ref.showRef then
+				local sr = results[ref.showRef]
+				local shown = sr ~= nil and sr.done == true
+				if ref.step.showif.negate then shown = not shown end
+				visible = shown
+			end
+			vm[#vm + 1] = {
+				id      = ref.id,
+				index   = ref.index,
+				label   = ref.step.label,
+				result  = results[ref],
+				visible = visible,
+			}
 		end
-		vm[#vm + 1] = {
-			id      = ref.id,
-			index   = ref.index,
-			label   = ref.step.label,
-			result  = results[ref],
-			visible = visible,
-		}
 	end
 	return vm
+end
+
+-- The current flat view-model, read without evaluating anything. Empty until
+-- Start() has built the step refs. With a goal id it holds that goal's rows only.
+function Engine.viewModel(goalId)
+	return buildViewModel(goalId)
 end
 
 -- Re-render the current view-model WITHOUT re-evaluating — for when something
@@ -132,7 +140,10 @@ local function runPass()
 		-- ref.step. A changed result (a step, a goal-level `done`, or a showif
 		-- condition) forces a render so the presenter sees the flip.
 		local params = ref.params or ref.step.params
-		local res = ref.def.evaluate(params, nil)
+		-- Only a step ref hands its step table on (a waypoint reads step.at);
+		-- done and showif refs have no step of their own to give.
+		local step = (not ref.isDone and not ref.isShow) and ref.step or nil
+		local res = ref.def.evaluate(params, nil, step)
 		if not sameResult(results[ref], res) then changed = true end
 		results[ref] = res
 		n = n + 1
@@ -186,6 +197,23 @@ local function onEvent(_, event)
 	schedulePass()
 end
 
+-- Mark every step of one evaluator dirty and arm the normal debounced pass — for
+-- a change no game event announces (the player moved, a route target changed).
+-- Does nothing when no step uses the evaluator, which includes an engine that
+-- has not started.
+function Engine.markDirtyFor(evaluatorName)
+	local marked = 0
+	for i = 1, #steps do
+		if steps[i].step.evaluator == evaluatorName then
+			dirty[steps[i]] = true
+			marked = marked + 1
+		end
+	end
+	if marked == 0 then return end
+	noteEvent("(Engine.markDirtyFor)", marked)
+	schedulePass()
+end
+
 -- Build the dirty-flag router from the Store's active goals and begin
 -- listening. Safe to call again after activation changes (re-derives the
 -- event union).
@@ -216,18 +244,23 @@ function Engine.Start()
 	for _, rec in ipairs(Store.list()) do
 		if rec.state.active then
 			local goal = rec.goal
+			-- §4: a step the addon cannot interpret (unknown evaluator, params or showif
+			-- that fail validate) gets no ref and is never evaluated. Read from the
+			-- registry, not state.unsupported: that list is written at install and can
+			-- lag an addon upgrade.
+			local unsupported = {}
+			for _, i in ipairs(Registry.unsupportedSteps(goal)) do unsupported[i] = true end
 			for i = 1, #goal.steps do
 				local step = goal.steps[i]
 				local def = Registry.get(step.evaluator)
-				if def then
+				if def and not unsupported[i] then
 					local ref = { id = rec.id, index = i, step = step, def = def,
 					              ev = step.evaluator }   -- diagnostics only
 					steps[#steps + 1] = ref
 					listen(ref, step)
 					-- §3a showif: a second ref on the CONDITION's evaluator + events,
-					-- so a visibility flip re-renders like any result change. Unknown
-					-- showif evaluator → no ref → the step stays visible (the install
-					-- already marked it unsupported; never guess hidden).
+					-- so a visibility flip re-renders like any result change. A showif that
+					-- fails validate never reaches here: it makes the whole step unsupported.
 					if step.showif then
 						local sdef = Registry.get(step.showif.evaluator)
 						if sdef then

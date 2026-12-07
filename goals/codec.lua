@@ -112,6 +112,40 @@ local function checkDate(d)
 	return true
 end
 
+local AT_KEYS = { map = true, x = true, y = true, enter = true }
+local AT_MAX_COORD = 10000
+
+local function isInt(v)
+	return type(v) == "number" and v == math.floor(v) and v < math.huge and v > -math.huge
+end
+
+-- Optional location of a goal or step: { map, x, y, enter? }. `where` is "goal"
+-- or "step <i>". x and y are map coordinates in hundredths of a percent (0..10000). Strict keys.
+-- Same messages as the backend's _validate_at (shared vectors).
+local function checkAt(at, where)
+	if type(at) ~= "table" then return nil, where .. " at must be a table" end
+	for k in pairs(at) do
+		if not AT_KEYS[k] then
+			return nil, where .. " at has an unknown key '" .. tostring(k) .. "'"
+		end
+	end
+	for _, k in ipairs({ "map", "x", "y" }) do
+		if at[k] == nil then return nil, where .. " at is missing '" .. k .. "'" end
+	end
+	if not isInt(at.map) or at.map <= 0 then
+		return nil, where .. " at map must be a positive integer"
+	end
+	for _, k in ipairs({ "x", "y" }) do
+		if not isInt(at[k]) or at[k] < 0 or at[k] > AT_MAX_COORD then
+			return nil, where .. " at " .. k .. " must be an integer from 0 to " .. AT_MAX_COORD
+		end
+	end
+	if at.enter ~= nil and (not isInt(at.enter) or at.enter <= 0) then
+		return nil, where .. " at enter must be a positive integer"
+	end
+	return true
+end
+
 -- The shape gate shared by encode and decode: we never emit a string we would
 -- reject. Required fields + types per §2/§3; capability (which evaluators
 -- exist) is NOT checked here — that's Registry.unsupportedSteps at install.
@@ -130,6 +164,10 @@ local function checkShape(goal)
 	if goal.date ~= nil then
 		local dok, derr = checkDate(goal.date)
 		if not dok then return nil, derr end
+	end
+	if goal.at ~= nil then
+		local aok, aerr = checkAt(goal.at, "goal")
+		if not aok then return nil, aerr end
 	end
 	if type(goal.steps) ~= "table" then return nil, "goal steps required" end
 	if #goal.steps == 0 then return nil, "goal needs at least one step" end
@@ -152,6 +190,10 @@ local function checkShape(goal)
 			if goal.v < 2 then return nil, "step " .. i .. " showif requires goal format v2" end
 			local sok, serr = checkShowif(step.showif, i)
 			if not sok then return nil, serr end
+		end
+		if step.at ~= nil then
+			local aok, aerr = checkAt(step.at, "step " .. i)
+			if not aok then return nil, aerr end
 		end
 	end
 	return true
