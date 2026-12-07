@@ -584,12 +584,14 @@ describe("/tiw on Forever", function()
 	it("probe lists the marker APIs the directions adapter calls when the client lacks them", function()
 		bootForever()
 		_G.C_SuperTrack, _G.UiMapPoint, _G.UnitPosition = nil, nil, nil
+		_G.C_Map.CanSetUserWaypointOnMap = nil
 		local lines = run("probe")
 		local im = find(lines, "^missing APIs %(%d+%): ")
 		local missing = " " .. table.concat(lines, " ", im) .. " "
 		assert.truthy(missing:find(" C_SuperTrack.SetSuperTrackedUserWaypoint ", 1, true))
 		assert.truthy(missing:find(" UiMapPoint.CreateFromCoordinates ", 1, true))
 		assert.truthy(missing:find(" UnitPosition ", 1, true))
+		assert.truthy(missing:find(" C_Map.CanSetUserWaypointOnMap ", 1, true))
 	end)
 
 	it("probe prints rejected events (n) when the client refuses an inventory event", function()

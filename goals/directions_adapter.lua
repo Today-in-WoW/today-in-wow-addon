@@ -8,8 +8,8 @@ ns = ns or {}
 -- the native marker, TomTom, the arrival ticker and the map-change events. The
 -- rules (target choice, arrival, advance) live in goals/directions.lua.
 --
--- Sets ns.Goals.DirectionsAdapter only when C_Map.SetUserWaypoint and C_SuperTrack
--- exist at load (B7). Without them nothing here runs and no frame is created.
+-- Sets ns.Goals.DirectionsAdapter only when C_Map.SetUserWaypoint, C_Map.CanSetUserWaypointOnMap
+-- and C_SuperTrack exist at load (B7). Without them nothing here runs and no frame is created.
 -- No route means no ticker and no OnUpdate (P6): a route owns one 0.5 s ticker
 -- and the map-change events, and stop releases both.
 --
@@ -17,6 +17,7 @@ ns = ns or {}
 -- 12.1.x), UiMapPoint.lua and WaypointLocationDataProvider.lua. TomTom: its own
 -- source, core/waypoints.lua and README.md (v4.5.0).
 --   C_Map.SetUserWaypoint(point: UiMapPoint) -> wasSet: bool            (MapDocumentation, fdid 4637132)
+--   C_Map.CanSetUserWaypointOnMap(uiMapID) -> canSet: bool              (MapDocumentation)
 --   C_Map.ClearUserWaypoint()                                           (MapDocumentation)
 --   C_Map.GetWorldPosFromMapPos(uiMapID, mapPosition: vector2)
 --       -> continentID, worldPosition: vector2 | nothing                (MapDocumentation)
@@ -46,7 +47,9 @@ ns = ns or {}
 
 ns.Goals = ns.Goals or {}
 
-if not (C_Map and C_Map.SetUserWaypoint and C_SuperTrack) then return ns end
+if not (C_Map and C_Map.SetUserWaypoint and C_Map.CanSetUserWaypointOnMap and C_SuperTrack) then
+	return ns
+end
 
 local Adapter = {}
 ns.Goals.DirectionsAdapter = Adapter
@@ -57,6 +60,7 @@ local COORD_SCALE = 10000   -- `at` stores hundredths of a percent; the APIs tak
 local TICK_SECONDS = 0.5
 local MAP_EVENTS = { "ZONE_CHANGED_NEW_AREA", "PLAYER_ENTERING_WORLD" }
 local TOMTOM_SOURCE = "Today in WoW"
+local ROUTE_TITLE = "Go: "
 
 local route        -- the active route, or nil
 local ticker       -- the arrival ticker, only while a route is active
@@ -98,16 +102,19 @@ function Adapter.arrivedNow(at)
 	return Directions.arrived(at, Adapter.here(), Adapter.resolve)
 end
 
--- The `at` text for the spot the player stands on, ready to paste into a goal.
+-- The `at` text for the spot the player stands on, ready to paste into a goal. Inside
+-- an instance map, x and y would name a spot of the instance map, and an entrance
+-- location needs the spot outside: there it prints only `enter`.
 function Adapter.hereText()
+	local instance = Adapter.here().instance
+	if instance then
+		return "enter = " .. instance .. "  (take map, x and y with /tiw here at the entrance, outside)"
+	end
 	local map = C_Map.GetBestMapForUnit("player")
 	local pos = map and C_Map.GetPlayerMapPosition(map, "player")
 	if not pos then return "no map position here" end
-	local text = string.format("at = { map = %d, x = %d, y = %d",
+	return string.format("at = { map = %d, x = %d, y = %d }",
 		map, ns.Util.scaleCoord(pos.x), ns.Util.scaleCoord(pos.y))
-	local instance = Adapter.here().instance
-	if instance then text = text .. ", enter = " .. instance end
-	return text .. " }"
 end
 
 -- The zone map of the player: the best map or its closest ancestor of type Zone. A
@@ -157,12 +164,16 @@ local function removeTomTom()
 	tomtomUid = nil
 end
 
+-- TomTom shows the title as plain text, so a token shows as its name. TomTom hands
+-- back the same waypoint for the same map, x, y and title: the route's title differs
+-- from a Show all pin's, so stop never removes a pin.
 local function setTomTom(at, label)
 	removeTomTom()
 	local tt = tomtom()
 	if not tt then return end
 	tomtomUid = tt:AddWaypoint(at.map, at.x / COORD_SCALE, at.y / COORD_SCALE, {
-		title = label, from = TOMTOM_SOURCE, persistent = false, silent = true, crazy = true,
+		title = ROUTE_TITLE .. ns.Goals.Links.plain(label), from = TOMTOM_SOURCE,
+		persistent = false, silent = true, crazy = true,
 	})
 end
 
@@ -176,19 +187,19 @@ end
 local function context(goalId)
 	local rec = ns.Goals.Store.get(goalId)
 	if not (rec and rec.state.active) then return nil end
-	local entry = ns.Goals.Presenter.goalEntryFor(ns.Goals.Engine.viewModel(), goalId)
+	local entry = ns.Goals.Presenter.goalEntryFor(ns.Goals.Engine.viewModel(goalId), goalId)
 	if not entry then return nil end
 	return rec.goal, entry, rec.state.unsupported
 end
 
 -- The arrival of each visible waypoint step. A change means the engine must read
 -- those steps again: no game event announces that the player walked up to a spot.
-local function arrivalSnapshot(goal, entry, here)
+local function arrivalSnapshot(goal, entry, here, resolve)
 	local snap = {}
 	for _, step in ipairs(entry.steps) do
 		local def = goal.steps[step.index]
 		if step.at and def and def.evaluator == "waypoint" then
-			snap[step.index] = Directions.arrived(step.at, here, Adapter.resolve)
+			snap[step.index] = Directions.arrived(step.at, here, resolve)
 		end
 	end
 	return snap
@@ -232,22 +243,28 @@ function Adapter.active()
 	return route
 end
 
--- Guide to the open location of a goal, or to one step. false when there is none.
--- A route that is active is replaced only when this finds a target (D4).
+-- Guide to the open location of a goal, or to one step. false and a reason when there
+-- is none: "none" (no open location) or "map" (the game cannot put a waypoint on the
+-- map of the location). A route that is active is replaced only when this finds a
+-- target (D4). The locations the player stands at are marked reached: the route does
+-- not lead back to the spot it started from (B10).
 function Adapter.start(goalId, stepIndex)
 	local goal, entry, unsupported = context(goalId)
-	if not goal then return false end
+	if not goal then return false, "none" end
 	local here = Adapter.here()
-	local target = Directions.pickTarget(goal, entry, unsupported, here, Adapter.resolve, stepIndex)
-	if not target then return false end
+	local resolve = Directions.memoize(Adapter.resolve)
+	local reached = Directions.arrivedLocations(goal, entry, unsupported, here, resolve)
+	local target = Directions.pickTarget(goal, entry, unsupported, here, resolve, stepIndex, reached)
+	if not target then return false, "none" end
+	if not C_Map.CanSetUserWaypointOnMap(target.at.map) then return false, "map" end
 	route = {
 		goalId = goalId,
 		target = target,
 		leg = Directions.plan(target, Directions.labelFor(goal, entry, target)),
-		reached = {},
+		reached = reached,
 	}
 	routeZone = playerZone()
-	arrivals = arrivalSnapshot(goal, entry, here)
+	arrivals = arrivalSnapshot(goal, entry, here, resolve)
 	place(route)
 	run()
 	ns.Goals.Engine.rerender()
@@ -269,8 +286,9 @@ function Adapter.tick()
 	local goal, entry, unsupported = context(route.goalId)
 	if not goal then return Adapter.stop() end
 	local here = Adapter.here()
-	local nextRoute = Directions.advance(route, goal, entry, unsupported, here, Adapter.resolve)
-	local snap = arrivalSnapshot(goal, entry, here)
+	local resolve = Directions.memoize(Adapter.resolve)
+	local nextRoute = Directions.advance(route, goal, entry, unsupported, here, resolve)
+	local snap = arrivalSnapshot(goal, entry, here, resolve)
 	local moved = not sameSnapshot(snap, arrivals)
 	arrivals = snap
 	if moved then ns.Goals.Engine.markDirtyFor("waypoint") end
@@ -292,7 +310,7 @@ function Adapter.showAll(goalId)
 	local count = 0
 	for _, target in ipairs(Directions.openTargets(goal, entry, unsupported)) do
 		tt:AddWaypoint(target.at.map, target.at.x / COORD_SCALE, target.at.y / COORD_SCALE, {
-			title = Directions.labelFor(goal, entry, target), from = TOMTOM_SOURCE,
+			title = ns.Goals.Links.plain(Directions.labelFor(goal, entry, target)), from = TOMTOM_SOURCE,
 			persistent = false, silent = true, crazy = false,
 		})
 		count = count + 1

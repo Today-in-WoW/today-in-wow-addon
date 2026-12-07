@@ -94,32 +94,34 @@ end
 -- step: the showif result must be confidently done (stale counts as not-done;
 -- an unevaluated condition hides too — the pre-first-pass state), `negate`
 -- flips it. Steps without showif are always visible (field omitted = true).
-local function buildViewModel()
+local function buildViewModel(goalId)
 	local vm = {}
 	for i = 1, #steps do
 		local ref = steps[i]
-		local visible = true
-		if ref.showRef then
-			local sr = results[ref.showRef]
-			local shown = sr ~= nil and sr.done == true
-			if ref.step.showif.negate then shown = not shown end
-			visible = shown
+		if not goalId or ref.id == goalId then
+			local visible = true
+			if ref.showRef then
+				local sr = results[ref.showRef]
+				local shown = sr ~= nil and sr.done == true
+				if ref.step.showif.negate then shown = not shown end
+				visible = shown
+			end
+			vm[#vm + 1] = {
+				id      = ref.id,
+				index   = ref.index,
+				label   = ref.step.label,
+				result  = results[ref],
+				visible = visible,
+			}
 		end
-		vm[#vm + 1] = {
-			id      = ref.id,
-			index   = ref.index,
-			label   = ref.step.label,
-			result  = results[ref],
-			visible = visible,
-		}
 	end
 	return vm
 end
 
 -- The current flat view-model, read without evaluating anything. Empty until
--- Start() has built the step refs.
-function Engine.viewModel()
-	return buildViewModel()
+-- Start() has built the step refs. With a goal id it holds that goal's rows only.
+function Engine.viewModel(goalId)
+	return buildViewModel(goalId)
 end
 
 -- Re-render the current view-model WITHOUT re-evaluating — for when something

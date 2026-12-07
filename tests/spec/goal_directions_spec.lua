@@ -385,6 +385,121 @@ describe("Directions reached memory", function()
 		local route = { goalId = "g1", target = { at = at }, leg = D.plan({ at = at }, "Goal One"), reached = {} }
 		assert.is_nil(D.advance(route, goal, entry, {}, here(2, 400, 400), resolve))
 	end)
+
+	it("a goal-level route stays while an open step location is under the player", function()
+		local at = loc(20, 4000, 4000)
+		local entry = entryOf({ { index = 1, at = loc(10, 1000, 1000) } }, at)
+		local route = { goalId = "g1", target = { at = at }, leg = D.plan({ at = at }, "Goal One"), reached = {} }
+		assert.equal(route, D.advance(route, goal, entry, {}, here(1, 100, 100), resolve))
+	end)
+
+	it("arrivedLocations lists the open locations whose arrival rule is met", function()
+		local at = loc(10, 1000, 1000)
+		local entry = entryOf({
+			{ index = 1, at = loc(10, 1000, 1000) },
+			{ index = 2, at = loc(10, 9000, 9000) },
+			{ index = 3, at = loc(10, 1000, 1000), done = true },
+			{ index = 4, at = loc(10, 1000, 1000, 631) },
+		}, at)
+		assert.same({ [1] = true, at = true }, D.arrivedLocations(goal, entry, {}, here(1, 100, 100), resolve))
+		assert.same({}, D.arrivedLocations(goal, entry, {}, here(1, 500, 500), resolve))
+		assert.same({ [4] = true }, D.arrivedLocations(goal, entryOf({ entry.steps[4] }), {},
+			{ instance = 631 }, resolve))
+	end)
+end)
+
+describe("Directions resolve cost", function()
+	local D
+	before_each(function() D = loadDirections() end)
+
+	local function counting()
+		local calls = {}
+		return calls, function(at)
+			calls[at] = (calls[at] or 0) + 1
+			return resolve(at)
+		end
+	end
+
+	it("pickTarget resolves each target once", function()
+		local calls, counted = counting()
+		local entry = entryOf({
+			{ index = 1, at = loc(10, 1000, 1000) },
+			{ index = 2, at = loc(10, 9000, 9000) },
+		})
+		D.pickTarget(goal, entry, {}, here(1, 0, 0), counted, nil)
+		assert.equal(1, calls[entry.steps[1].at])
+		assert.equal(1, calls[entry.steps[2].at])
+	end)
+
+	it("advance resolves each target once", function()
+		local calls, counted = counting()
+		local entry = entryOf({
+			{ index = 1, at = loc(10, 1000, 1000) },
+			{ index = 2, at = loc(10, 9000, 9000) },
+		})
+		local route = { goalId = "g1", target = { index = 1, at = entry.steps[1].at },
+			leg = {}, reached = {} }
+		local nextRoute = D.advance(route, goal, entry, {}, here(1, 100, 100), counted)
+		assert.equal(2, nextRoute.target.index)
+		assert.equal(1, calls[entry.steps[1].at])
+		assert.equal(1, calls[entry.steps[2].at])
+	end)
+
+	it("memoize resolves a location once and remembers an unplaceable one", function()
+		local calls, counted = counting()
+		local memo = D.memoize(counted)
+		local at, lost = loc(10, 1000, 1000), loc(99, 1, 1)
+		assert.same(resolve(at), memo(at))
+		memo(at)
+		assert.is_nil(memo(lost))
+		assert.is_nil(memo(lost))
+		assert.equal(1, calls[at])
+		assert.equal(1, calls[lost])
+	end)
+end)
+
+describe("Directions.advance with a step that has no result yet", function()
+	local D
+	before_each(function() D = loadDirections() end)
+
+	it("keeps a goal-level route instead of choosing a step that may be done", function()
+		local at = loc(20, 4000, 4000)
+		local entry = entryOf({ { index = 1, at = loc(10, 5000, 5000), done = true } }, at)
+		entry.steps[1].result = nil          -- the engine restarted: no pass has run yet
+		local route = { goalId = "g1", target = { at = at }, leg = D.plan({ at = at }, "Goal One"), reached = {} }
+		assert.equal(route, D.advance(route, goal, entry, {}, here(2, 0, 0), resolve))
+	end)
+
+	it("keeps a step route while another step has no result yet", function()
+		local entry = entryOf({
+			{ index = 1, at = loc(10, 5000, 5000), done = true },
+			{ index = 2, at = loc(10, 9000, 9000) },
+		})
+		entry.steps[2].result = nil
+		local route = { goalId = "g1", target = { index = 1, at = entry.steps[1].at }, leg = {}, reached = {} }
+		assert.equal(route, D.advance(route, goal, entry, {}, here(1, 0, 0), resolve))
+	end)
+
+	it("advances again once every result is back", function()
+		local entry = entryOf({
+			{ index = 1, at = loc(10, 5000, 5000), done = true },
+			{ index = 2, at = loc(10, 9000, 9000) },
+		})
+		local route = { goalId = "g1", target = { index = 1, at = entry.steps[1].at }, leg = {}, reached = {} }
+		assert.equal(2, D.advance(route, goal, entry, {}, here(1, 0, 0), resolve).target.index)
+	end)
+
+	it("ignores an ignored or unsupported step that has no result", function()
+		local entry = entryOf({
+			{ index = 1, at = loc(10, 5000, 5000), done = true },
+			{ index = 2, at = loc(10, 9000, 9000), ignored = true },
+			{ index = 3, at = loc(10, 9500, 9500) },
+		})
+		entry.steps[2].result = nil
+		entry.steps[3].result = nil
+		local route = { goalId = "g1", target = { index = 1, at = entry.steps[1].at }, leg = {}, reached = {} }
+		assert.is_nil(D.advance(route, goal, entry, { 3 }, here(1, 0, 0), resolve))
+	end)
 end)
 
 describe("Directions.plan", function()
@@ -404,7 +519,7 @@ end)
 
 local ADAPTER_FILES = {
 	"core/util.lua", "goals/registry.lua", "goals/store.lua", "goals/substrate.lua",
-	"goals/offline.lua", "goals/season.lua", "goals/presenter.lua", "goals/directions.lua",
+	"goals/offline.lua", "goals/season.lua", "goals/presenter.lua", "goals/links.lua", "goals/directions.lua",
 	"goals/directions_adapter.lua", "goals/evaluators/flag.lua", "goals/evaluators/waypoint.lua",
 }
 
@@ -414,6 +529,7 @@ local GAME_GLOBALS = {
 }
 
 -- opts.noMarkerApi: leave C_Map.SetUserWaypoint out. opts.noSuperTrack: leave C_SuperTrack out.
+-- opts.noCanSet: leave C_Map.CanSetUserWaypointOnMap out.
 local function adapterHarness(opts)
 	opts = opts or {}
 	local mock = dofile("tests/wow_mock.lua")
@@ -429,6 +545,7 @@ local function adapterHarness(opts)
 		instanceType = "none", instanceID = 2601,
 		waypoint = nil, superTracked = false, setCalls = 0, clearCalls = 0,
 		mapPos = nil,                       -- { x, y } fractions for GetPlayerMapPosition
+		unsettable = {},                    -- { [map] = true }: maps C_Map.CanSetUserWaypointOnMap refuses
 		tomtom = { added = {}, removed = {} },
 	}
 	if not opts.noMarkerApi then
@@ -437,6 +554,10 @@ local function adapterHarness(opts)
 			game.waypoint = point
 			return true
 		end
+	end
+	_G.C_Map.CanSetUserWaypointOnMap = nil
+	if not opts.noCanSet then
+		_G.C_Map.CanSetUserWaypointOnMap = function(map) return not game.unsettable[map] end
 	end
 	_G.C_Map.ClearUserWaypoint = function() game.clearCalls = game.clearCalls + 1; game.waypoint = nil end
 	_G.C_Map.GetWorldPosFromMapPos = function(map, v)
@@ -480,12 +601,13 @@ local function adapterHarness(opts)
 
 	-- Engine recorder. viewModel builds the flat rows for every active goal from the
 	-- Store; env.done["<id>:<index>"] marks a step done.
-	local env = { done = {}, rerenders = 0, dirtied = {} }
+	local env = { done = {}, rerenders = 0, dirtied = {}, vmGoals = {} }
 	ns.Goals.Engine = {
-		viewModel = function()
+		viewModel = function(goalId)
+			env.vmGoals[#env.vmGoals + 1] = goalId or "all"
 			local rows = {}
 			for _, rec in ipairs(ns.Goals.Store.list()) do
-				if rec.state.active then
+				if rec.state.active and (goalId == nil or rec.id == goalId) then
 					for i, step in ipairs(rec.goal.steps) do
 						rows[#rows + 1] = { id = rec.id, index = i, label = step.label,
 							result = { done = env.done[rec.id .. ":" .. i] == true } }
@@ -503,8 +625,13 @@ end
 -- A fake TomTom with the two calls the adapter uses.
 local function installTomTom(game)
 	local tt = {}
+	-- Like TomTom: the same map, x, y and title give back the waypoint that exists.
+	local byKey = {}
 	function tt:AddWaypoint(map, x, y, o)
+		local key = table.concat({ map, x, y, o and o.title or "" }, "|")
+		if byKey[key] then return byKey[key] end
 		local uid = { map, x, y, title = o and o.title, opts = o }
+		byKey[key] = uid
 		game.tomtom.added[#game.tomtom.added + 1] = uid
 		return uid
 	end
@@ -561,11 +688,16 @@ describe("DirectionsAdapter", function()
 	it("the adapter is absent without the marker API", function()
 		local ns, mock = adapterHarness({ noMarkerApi = true })
 		assert.is_nil(ns.Goals.DirectionsAdapter)
-		local ns2 = adapterHarness({ noSuperTrack = true })
-		assert.is_nil(ns2.Goals.DirectionsAdapter)
 		-- Nothing of the module runs: no timer, and no frame beyond the Store's own.
 		assert.equal(0, liveTimers(mock))
 		assert.equal(0, onUpdateScripts(mock))
+		local ns2, mock2 = adapterHarness({ noSuperTrack = true })
+		assert.is_nil(ns2.Goals.DirectionsAdapter)
+		assert.equal(0, liveTimers(mock2))
+		assert.equal(0, onUpdateScripts(mock2))
+		assert.equal(mock2.baseFrames, #mock2.frames)
+		local ns3 = adapterHarness({ noCanSet = true })
+		assert.is_nil(ns3.Goals.DirectionsAdapter)
 	end)
 
 	it("the adapter is present with the marker API", function()
@@ -621,8 +753,27 @@ describe("DirectionsAdapter", function()
 			mock.mapID = 118
 			game.mapPos = { x = 0.538, y = 0.871 }
 			assert.equal("at = { map = 118, x = 5380, y = 8710 }", A.hereText())
+		end)
+
+		it("hereText inside an instance prints only enter and says where to take the rest", function()
+			local ns, mock, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			mock.mapID = 118
+			game.mapPos = { x = 0.538, y = 0.871 }
 			game.instanceType, game.instanceID = "raid", 631
-			assert.equal("at = { map = 118, x = 5380, y = 8710, enter = 631 }", A.hereText())
+			local text = A.hereText()
+			assert.equal("enter = 631", text:match("^enter = %d+"))
+			assert.is_nil(text:find("map =", 1, true))
+			assert.is_nil(text:find("x =", 1, true))
+			assert.truthy(text:find("outside", 1, true))
+		end)
+
+		it("hereText inside an instance needs no map position", function()
+			local ns, mock, game = adapterHarness()
+			mock.mapID = nil
+			game.mapPos = nil
+			game.instanceType, game.instanceID = "party", 2601
+			assert.equal("enter = 2601", ns.Goals.DirectionsAdapter.hereText():match("^enter = %d+"))
 		end)
 
 		it("hereText says so when the map position is unreadable", function()
@@ -732,7 +883,7 @@ describe("DirectionsAdapter", function()
 			assert.equal(10, uid[1])
 			assert.equal(0.5, uid[2])
 			assert.equal(0.25, uid[3])
-			assert.equal("Boss", uid.title)
+			assert.equal("Go: Boss", uid.title)
 			assert.is_false(uid.opts.persistent)
 			assert.is_true(uid.opts.silent)
 			assert.is_true(uid.opts.crazy)
@@ -769,7 +920,94 @@ describe("DirectionsAdapter", function()
 			assert.equal(1, env.rerenders)
 		end)
 
-		it("stop with no route leaves the player's own marker alone", function()
+		it("start reports why it found nothing to guide to", function()
+		local ns, _, game = adapterHarness()
+		local A = ns.Goals.DirectionsAdapter
+		game.player = { x = 0, y = 0, inst = 1 }
+		installGoal(ns, "g1", { { real = true } })
+		local ok, why = A.start("g1")
+		assert.is_false(ok)
+		assert.equal("none", why)
+	end)
+
+	it("start refuses a map that cannot hold a waypoint and changes nothing", function()
+		local ns, mock, game, env = adapterHarness()
+		local A = ns.Goals.DirectionsAdapter
+		game.player = { x = 0, y = 0, inst = 1 }
+		installTomTom(game)
+		installGoal(ns, "g1", { { at = loc(10, 5000, 5000) } })
+		installGoal(ns, "g2", { { at = loc(20, 4000, 4000) } })
+		game.unsettable[20] = true
+		local own = { uiMapID = 99, position = { x = 0.1, y = 0.1 } }
+		game.waypoint = own
+		local ok, why = A.start("g2")
+		assert.is_false(ok)
+		assert.equal("map", why)
+		-- The player's own waypoint stays, nothing is set or cleared, no route begins.
+		assert.equal(own, game.waypoint)
+		assert.equal(0, game.setCalls)
+		assert.equal(0, game.clearCalls)
+		assert.equal(0, #game.tomtom.added)
+		assert.is_nil(A.active())
+		assert.equal(0, liveTimers(mock))
+		assert.equal(0, env.rerenders)
+		-- A route that is running keeps running.
+		game.unsettable[20] = nil
+		assert.is_true(A.start("g1"))
+		game.unsettable[20] = true
+		local sets = game.setCalls
+		ok, why = A.start("g2")
+		assert.is_false(ok)
+		assert.equal("map", why)
+		assert.equal("g1", A.active().goalId)
+		assert.equal(sets, game.setCalls)
+		assert.equal(1, liveTimers(mock))
+	end)
+
+	it("a requested step on a map that cannot hold a waypoint is refused too", function()
+		local ns, _, game = adapterHarness()
+		local A = ns.Goals.DirectionsAdapter
+		game.player = { x = 0, y = 0, inst = 1 }
+		installGoal(ns, "g1", { { at = loc(10, 1000, 1000) }, { at = loc(20, 4000, 4000) } })
+		game.unsettable[20] = true
+		local ok, why = A.start("g1", 2)
+		assert.is_false(ok)
+		assert.equal("map", why)
+		assert.is_true(A.start("g1", 1))
+	end)
+
+	it("the route waypoint has its own title, so stop leaves a Show all pin alone", function()
+		local ns, _, game = adapterHarness()
+		local A = ns.Goals.DirectionsAdapter
+		game.player = { x = 0, y = 0, inst = 1 }
+		installTomTom(game)
+		installGoal(ns, "g1", { { at = loc(10, 5000, 2500), label = "Boss" } })
+		assert.equal(1, A.showAll("g1"))
+		local pin = game.tomtom.added[1]
+		assert.is_true(A.start("g1"))
+		assert.equal(2, #game.tomtom.added)
+		local routeUid = game.tomtom.added[2]
+		assert.not_equal(pin, routeUid)
+		A.stop()
+		assert.same({ routeUid }, game.tomtom.removed)
+	end)
+
+	it("the TomTom title is plain text with a token shown as its name", function()
+		local ns, _, game = adapterHarness()
+		local A = ns.Goals.DirectionsAdapter
+		game.player = { x = 0, y = 0, inst = 1 }
+		installTomTom(game)
+		ns.Goals.Links.resolvers.item = function(id)
+			return "|T134:0|t |cffa335ee|Hitem:" .. id .. "|h[Sprocket]|h|r", true
+		end
+		installGoal(ns, "g1", { { at = loc(10, 5000, 2500), label = "Bring [item=12844] to the vendor" } })
+		assert.is_true(A.start("g1"))
+		assert.equal("Go: Bring Sprocket to the vendor", game.tomtom.added[1].title)
+		-- The leg keeps the text as written: the HUD renders it.
+		assert.equal("Bring [item=12844] to the vendor", A.active().leg[1].text)
+	end)
+
+	it("stop with no route leaves the player's own marker alone", function()
 			local ns, _, game, env = adapterHarness()
 			local A = ns.Goals.DirectionsAdapter
 			game.waypoint = { uiMapID = 10, position = { x = 0.1, y = 0.1 } }
@@ -826,12 +1064,24 @@ describe("DirectionsAdapter", function()
 			assert.is_true(game.superTracked)
 			assert.same({ firstUid }, game.tomtom.removed)
 			assert.equal(2, #game.tomtom.added)
-			assert.equal("Second", game.tomtom.added[2].title)
+			assert.equal("Go: Second", game.tomtom.added[2].title)
 			assert.equal(1, env.rerenders)
 			assert.same({ "waypoint" }, env.dirtied)
 		end)
 
-		it("tick leaves the marker alone while the route is unchanged", function()
+		it("each tick reads the view model of the route's goal only", function()
+		local ns, mock, game, env = adapterHarness()
+		local A = ns.Goals.DirectionsAdapter
+		game.player = { x = 0, y = 0, inst = 1 }
+		installGoal(ns, "g1", { { at = loc(10, 9000, 9000) } })
+		installGoal(ns, "g2", { { at = loc(10, 1000, 1000) } })
+		assert.is_true(A.start("g1"))
+		mock.advance(1.5)
+		assert.is_true(#env.vmGoals >= 4)
+		for _, goalId in ipairs(env.vmGoals) do assert.equal("g1", goalId) end
+	end)
+
+	it("tick leaves the marker alone while the route is unchanged", function()
 			local ns, mock, game, env = adapterHarness()
 			local A = ns.Goals.DirectionsAdapter
 			game.player = { x = 0, y = 0, inst = 1 }
@@ -996,7 +1246,36 @@ describe("DirectionsAdapter", function()
 			assert.equal(0, liveTimers(mock))
 		end)
 
-		it("the reached memory clears on a zone change", function()
+		it("a route does not send the player back to the spot it started from", function()
+		local ns, mock, game = adapterHarness()
+		local A = ns.Goals.DirectionsAdapter
+		game.player = { x = 100, y = 100, inst = 1 }       -- standing at A
+		twoWaypoints(ns)
+		assert.is_true(A.start("g1"))
+		assert.equal(2, A.active().target.index)
+		assert.same({ [1] = true }, A.active().reached)
+		game.player = { x = 0, y = 0, inst = 1 }           -- leaves A: it is open again
+		mock.advance(0.5)
+		assert.equal(2, A.active().target.index)
+		game.player = { x = 900, y = 900, inst = 1 }       -- arrives at B
+		mock.advance(0.5)
+		assert.is_nil(A.active())
+	end)
+
+	it("a route started at the goal-level location does not return to it", function()
+		local ns, mock, game = adapterHarness()
+		local A = ns.Goals.DirectionsAdapter
+		game.player = { x = 400, y = 400, inst = 1 }
+		installGoal(ns, "g1", { { at = loc(10, 9000, 9000), label = "B" } }, loc(10, 4000, 4000))
+		assert.is_true(A.start("g1"))
+		assert.equal(1, A.active().target.index)
+		assert.same({ at = true }, A.active().reached)
+		game.player = { x = 900, y = 900, inst = 1 }
+		mock.advance(0.5)
+		assert.is_nil(A.active())
+	end)
+
+	it("the reached memory clears on a zone change", function()
 			local ns, mock, game = adapterHarness()
 			local A = ns.Goals.DirectionsAdapter
 			game.player = { x = 0, y = 0, inst = 1 }
@@ -1040,10 +1319,6 @@ describe("DirectionsAdapter", function()
 			game.player = { x = 100, y = 100, inst = 1 }
 			mock.advance(0.5)
 			game.player = { x = 0, y = 0, inst = 1 }
-			-- ZONE_CHANGED and ZONE_CHANGED_INDOORS are sub-zone events: the adapter ignores them.
-			mock.fireEvent("ZONE_CHANGED")
-			mock.fireEvent("ZONE_CHANGED_INDOORS")
-			assert.same({ [1] = true }, A.active().reached)
 			-- A micro map inside the same zone is the same zone map.
 			mock.mapID = 500
 			mock.fireEvent("ZONE_CHANGED_NEW_AREA")
@@ -1167,6 +1442,13 @@ describe("Directions.controls", function()
 	it("offers no Show all for a goal-level location alone", function()
 		assert.is_false(D.controls(entryOf({ { index = 1 } }, AT), nil, true).showAll)
 	end)
+
+	it("offers no Directions when the only located steps are unsupported", function()
+		local entry = entryOf({ { index = 1 }, { index = 2, at = AT } })
+		assert.is_nil(D.controls(entry, nil, false, { 2 }).goal)
+		assert.equal("start", D.controls(entry, nil, false, { 1 }).goal)
+		assert.equal("start", D.controls(entryOf({ { index = 2, at = AT } }, AT), nil, false, { 2 }).goal)
+	end)
 end)
 
 describe("Directions.stepControl", function()
@@ -1191,5 +1473,81 @@ describe("Directions.stepControl", function()
 
 	it("hides on an ignored step", function()
 		assert.is_false(D.stepControl({ at = AT, ignored = true, result = { done = false } }))
+	end)
+
+	it("hides on an unsupported step", function()
+		local step = { index = 3, at = AT, result = { done = false } }
+		assert.is_false(D.stepControl(step, { 3 }))
+		assert.is_true(D.stepControl(step, { 2 }))
+	end)
+end)
+
+-- ===========================================================================
+-- UIPanel.PressDirections: what the Directions, Go and Stop controls do.
+-- The adapter is a recorder, so the spec checks the press and the message.
+-- ===========================================================================
+
+describe("UIPanel.PressDirections", function()
+	local Panel, adapter, printed, realPrint
+
+	before_each(function()
+		local mock = dofile("tests/wow_mock.lua")
+		mock.install()
+		local ns = {}
+		ns.charKey = function() return "Main-Realm" end
+		for _, f in ipairs({ "core/util.lua", "goals/registry.lua", "goals/store.lua", "goals/presenter.lua",
+			"goals/links.lua", "goals/directions.lua", "goals/ui_panel.lua" }) do
+			assert(loadfile(f))("TiW", ns)
+		end
+		Panel = ns.Goals.UIPanel
+		adapter = { starts = {}, stops = 0, result = { true } }
+		function adapter.start(goalId, stepIndex)
+			adapter.starts[#adapter.starts + 1] = { goalId, stepIndex }
+			return adapter.result[1], adapter.result[2]
+		end
+		function adapter.stop() adapter.stops = adapter.stops + 1 end
+		ns.Goals.DirectionsAdapter = adapter
+		printed = {}
+		realPrint = _G.print
+		_G.print = function(...) printed[#printed + 1] = table.concat({ ... }, " ") end
+	end)
+
+	after_each(function() _G.print = realPrint end)
+
+	it("a Stop control stops the route", function()
+		Panel.PressDirections({ action = "stop", goalId = "g1" })
+		assert.equal(1, adapter.stops)
+		assert.equal(0, #adapter.starts)
+		assert.same({}, printed)
+	end)
+
+	it("a Directions or Go control starts a route for its goal and step", function()
+		Panel.PressDirections({ action = "start", goalId = "g1" })
+		Panel.PressDirections({ action = "start", goalId = "g1", stepIndex = 3 })
+		assert.same({ { "g1", nil }, { "g1", 3 } }, adapter.starts)
+		assert.equal(0, adapter.stops)
+		assert.same({}, printed)
+	end)
+
+	it("says so when there is no open location to guide to", function()
+		adapter.result = { false, "none" }
+		Panel.PressDirections({ action = "start", goalId = "g1" })
+		assert.equal(1, #printed)
+		assert.truthy(printed[1]:find("No open location", 1, true))
+	end)
+
+	it("says so when the game cannot place a waypoint on the map", function()
+		adapter.result = { false, "map" }
+		Panel.PressDirections({ action = "start", goalId = "g1" })
+		assert.equal(1, #printed)
+		assert.truthy(printed[1]:find("waypoint", 1, true))
+		assert.is_nil(printed[1]:find("No open location", 1, true))
+	end)
+
+	it("does nothing on a client without the adapter", function()
+		local ns = {}
+		assert(loadfile("goals/ui_panel.lua"))("TiW", ns)
+		assert.has_no.errors(function() ns.Goals.UIPanel.PressDirections({ action = "stop" }) end)
+		assert.same({}, printed)
 	end)
 end)

@@ -787,7 +787,9 @@ local function configStep(fr, step, y, width, size, active)
 	fr.cb:SetChecked(not ignored)
 
 	-- Directions to this step: an open step with a location, on a client with markers.
-	local showGo = ns.Goals.DirectionsAdapter ~= nil and ns.Goals.Directions.stepControl(step)
+	local rec = ns.Goals.Store.get(fr.goalId)
+	local showGo = ns.Goals.DirectionsAdapter ~= nil
+		and ns.Goals.Directions.stepControl(step, rec and rec.state.unsupported)
 	fr.go.goalId, fr.go.stepIndex = fr.goalId, step.index
 	fr.go:SetShown(showGo)
 	local goW = showGo and (STEP_GO_W + 4) or 0

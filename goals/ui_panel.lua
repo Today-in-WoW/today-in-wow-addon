@@ -292,7 +292,13 @@ function Panel.PressDirections(self)
 	if not Adapter then return end
 	if self.action == "stop" then
 		Adapter.stop()
-	elseif not Adapter.start(self.goalId, self.stepIndex) then
+		return
+	end
+	local started, why = Adapter.start(self.goalId, self.stepIndex)
+	if started then return end
+	if why == "map" then
+		print("|cff66ccff[TiW]|r The game cannot place a waypoint on the map of that location.")
+	else
 		print("|cff66ccff[TiW]|r No open location to guide to.")
 	end
 end
@@ -527,7 +533,7 @@ end
 
 -- A step line: marker (dash, or green check when done) + optional icon + text.
 -- Done steps are dimmed; stale steps are amber. Returns the row height.
-local function configStep(fr, step, y, contentW, goalId)
+local function configStep(fr, step, y, contentW, goalId, unsupported)
 	local r = step.result
 	local done = r and r.done
 	fr.onClick = nil
@@ -547,7 +553,7 @@ local function configStep(fr, step, y, contentW, goalId)
 	local count = (r and r.progress and r.max and r.max ~= 1)
 		and (r.progress .. "/" .. r.max .. " ") or ""
 	local linkW = 0
-	if ns.Goals.DirectionsAdapter and ns.Goals.Directions.stepControl(step) then
+	if ns.Goals.DirectionsAdapter and ns.Goals.Directions.stepControl(step, unsupported) then
 		linkW = configLink(fr.go, "Go", "start", "step", goalId, step.index)
 	else
 		configLink(fr.go)
@@ -601,7 +607,8 @@ local function configText(fr, str, x, cr, cg, cb, y, contentW)
 	fr.text:ClearAllPoints()
 	fr.text:SetPoint("TOPLEFT", x, 0)
 	fr.text:SetWidth(contentW - x - 2)
-	fr.text:SetText(str)
+	if ns.Goals.Links then ns.Goals.Links.render(fr, fr.text, str)
+	else fr.text:SetText(str) end
 	fr.text:SetTextColor(cr, cg, cb)
 
 	local h = math.max(LINE_H, math.ceil(fr.text:GetStringHeight()) + 2)
@@ -667,7 +674,9 @@ function rebuild()
 		local Adapter = ns.Goals.DirectionsAdapter
 		local route = Adapter and Adapter.active()
 		for _, g in ipairs(vm.goals) do
-			local control = Adapter and ns.Goals.Directions.controls(g, route, false).goal
+			local rec = ns.Goals.Store.get(g.id)
+			local unsupported = rec and rec.state.unsupported
+			local control = Adapter and ns.Goals.Directions.controls(g, route, false, unsupported).goal
 			y = y - configHeader(acquireHeader(), g, y, contentW, control)
 			if control == "stop" and route.leg[1] then
 				y = y - configText(acquireLine(), "Go: " .. tostring(route.leg[1].text),
@@ -681,7 +690,7 @@ function rebuild()
 				local expanded = isStepsExpanded(g.id)
 				local shown = (n > limit and not expanded) and limit or n
 				for i = 1, shown do
-					y = y - configStep(acquireLine(), g.steps[i], y, contentW, g.id)
+					y = y - configStep(acquireLine(), g.steps[i], y, contentW, g.id, unsupported)
 				end
 				if n > limit then
 					local label = expanded and "show less"
