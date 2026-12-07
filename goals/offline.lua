@@ -64,8 +64,8 @@ end
 -- §3a showif: is this step visible for this character? The condition evaluates
 -- with charKey like any check (per-char leaves read the substrate; world-state
 -- leaves like taskquest answer once for everyone). Same rules as the engine's
--- live branch: done == true shows, stale counts as not-done, `negate` flips,
--- unknown evaluator → visible (install already marked the step unsupported).
+-- live branch: done == true shows, stale counts as not-done, `negate` flips.
+-- goalFor never asks for an unsupported step's showif (see there).
 local function stepVisible(step, charKey)
 	local si = step.showif
 	if not si then return true end
@@ -88,11 +88,15 @@ end
 --       ... } }
 -- eligible = goal-level `require` (level + profession) vs meta (no require ->
 -- true; missing meta.level counts as 0, missing meta.professions as none).
--- Unknown evaluators yield a stale result (the §4 unsupported path renders
--- separately via state[id].unsupported).
+-- §4 unsupported steps (unknown evaluator, or params / showif that fail
+-- validate) are never evaluated: they get a stale result, which the matrix and
+-- /tiw goal alts draw as unknown. The engine drops the same steps live.
 function Offline.goalFor(charKey, goal)
 	local rec = ns.Goals.Store.getSubstrate(charKey)
 	if not rec then return { noData = true, steps = {} } end
+
+	local unsupported = {}
+	for _, i in ipairs(ns.Goals.Registry.unsupportedSteps(goal)) do unsupported[i] = true end
 
 	local eligible = meetsRequire(goal.require, rec.meta)
 
@@ -101,18 +105,14 @@ function Offline.goalFor(charKey, goal)
 	for i = 1, #goal.steps do
 		local step = goal.steps[i]
 		local row = { index = i, label = step.label }
-		if not stepVisible(step, charKey) then
+		if unsupported[i] then
+			row.result = { done = false, stale = true }
+		elseif not stepVisible(step, charKey) then
 			row.visible = false            -- hidden: no evaluation, no result
 		elseif step.require and not meetsRequire(step.require, rec.meta) then
 			row.ineligible = true
 		else
-			local def = ns.Goals.Registry.get(step.evaluator)
-			local result
-			if not def then
-				result = { done = false, stale = true }
-			else
-				result = def.evaluate(step.params, charKey)
-			end
+			local result = ns.Goals.Registry.get(step.evaluator).evaluate(step.params, charKey)
 			-- §3 resets: a snapshot older than the last reset boundary renders
 			-- the step as confidently NOT done (the Tuesday-morning truth); the
 			-- boundary being unreadable degrades to stale, never last week's mark.
