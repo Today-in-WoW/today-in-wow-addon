@@ -14,6 +14,7 @@ local fixtures = dofile("tests/fixtures/goal_fixtures.lua")
 local function loadCodec()
 	local ns = {}
 	assert(loadfile("goals/codec.lua"))("TiW", ns)
+	assert(loadfile("goals/leveling_plan.lua"))("TiW", ns)   -- v3 install normalizes recipe keys through it
 	return ns.Goals.Codec
 end
 
@@ -190,10 +191,13 @@ describe("goal codec §2/§3 shape", function()
 		return Codec.decode(rawEncode(goal))
 	end
 
-	it("rejects schema versions other than 1 or 2 (v2 = §3a showif)", function()
-		local got, err = decodeMutated(function(g) g.v = 3 end)
+	it("rejects schema versions other than 1, 2 or 3 (v2 = §3a showif, v3 = leveling)", function()
+		local got, err = decodeMutated(function(g) g.v = 4 end)
 		assert.is_nil(got)
 		assert.matches("version", err)
+		got, err = decodeMutated(function(g) g.v = 3 end)   -- v3 needs a kind
+		assert.is_nil(got)
+		assert.matches("unsupported goal schema version", err)
 	end)
 
 	it("rejects missing/invalid required fields (id, rev, name, scope, steps)", function()
@@ -409,5 +413,243 @@ describe("goal codec §8 guardrails", function()
 		local got, err = Codec.decode(rawEncode(goal))
 		assert.is_nil(got)
 		assert.matches("steps", err)
+	end)
+end)
+
+-- ---------------------------------------------------------------------------
+-- v3: leveling goals (kind = "leveling"). Mirrors tiw-backend/app/core/leveling_route.py
+-- (structure only: the grey-threshold rule is the site's alone).
+-- ---------------------------------------------------------------------------
+describe("goal codec v3 leveling goals", function()
+	local function levelingGoal()
+		return {
+			v = 3, id = "tiw:level", rev = 1, name = "Tailoring 1-300", kind = "leveling",
+			scope = "perchar", profession = 197, target = 300, steps = {},
+			done = { evaluator = "skill", params = { profession = 197, amount = 300 } },
+			route = {
+				{ type = "rank", spell = 3908, cap = 75, faction = "A", note = "Trainer", label = "Apprentice" },
+				{ type = "learn", spell = 2387, item = 2598, level = 5 },
+				{ type = "craft", spell = 2387, to = 40, at = { map = 1453, x = 5380, y = 8710 } },
+				{ type = "craft", spell = 2389, to = 75 },
+			},
+			recipes = {
+				["2387"] = { out = 2575, n = 1, yellow = 40, grey = 80, reagents = { { 2996, 1 } } },
+				["2389"] = { out = "2576", n = 1, yellow = 60, grey = 100, reagents = { { "2996", 2 }, { 2318, 1 } } },
+			},
+			vendor = { 2320, 2321 },
+		}
+	end
+
+	local function refused(mutate, needle)
+		local Codec = loadCodec()
+		local goal = levelingGoal()
+		mutate(goal)
+		local ok, err = Codec.validateGoal(goal)
+		assert.is_nil(ok)
+		assert.is_string(err)
+		assert.is_truthy(err:find(needle, 1, true), "expected '" .. needle .. "', got: " .. tostring(err))
+		local str, eerr = Codec.encode(goal)
+		assert.is_nil(str)
+		assert.equal(err, eerr)
+		local dgoal, derr = Codec.decode(rawEncode(goal))
+		assert.is_nil(dgoal)
+		assert.equal(err, derr)
+	end
+
+	it("accepts a leveling goal and decodes recipes with numeric keys", function()
+		local Codec = loadCodec()
+		local str, err = Codec.encode(levelingGoal())
+		assert.is_string(str, tostring(err))
+		local goal = assert(Codec.decode(str))
+		assert.is_nil(goal.recipes["2387"])
+		assert.same({ out = 2575, n = 1, yellow = 40, grey = 80, reagents = { { 2996, 1 } } }, goal.recipes[2387])
+		assert.same({ out = 2576, n = 1, yellow = 60, grey = 100, reagents = { { 2996, 2 }, { 2318, 1 } } }, goal.recipes[2389])
+		assert.same(levelingGoal().route, goal.route)
+	end)
+
+	it("encode leaves the caller's recipe keys alone", function()
+		local Codec = loadCodec()
+		local goal = levelingGoal()
+		assert.is_string(Codec.encode(goal))
+		assert.is_table(goal.recipes["2387"])
+	end)
+
+	it("validateGoal replaces the recipes with their numeric-key form (the sync install path)", function()
+		local Codec = loadCodec()
+		local goal = levelingGoal()
+		assert.is_true(Codec.validateGoal(goal))
+		assert.is_nil(goal.recipes["2387"])
+		assert.equal(2575, goal.recipes[2387].out)
+		assert.equal(2576, goal.recipes[2389].out)
+	end)
+
+	it("accepts a goal with no recipes and no vendor, and a craft past the recipe's grey (site-only rule)", function()
+		local Codec = loadCodec()
+		local goal = levelingGoal()
+		goal.recipes, goal.vendor = nil, nil
+		assert.is_true(Codec.validateGoal(goal))
+		goal = levelingGoal()
+		goal.recipes["2387"].grey = 30   -- the craft goes to 40, past grey: the site refuses, the addon does not check
+		assert.is_true(Codec.validateGoal(goal))
+	end)
+
+	it("refuses a craft whose spell has no recipe when recipes are present", function()
+		refused(function(g) g.recipes["2389"] = nil end, "route[4] craft spell 2389 has no recipe")
+	end)
+
+	it("refuses malformed recipes without raising", function()
+		refused(function(g) g.recipes = "x" end, "leveling goal recipes must be a table")
+		refused(function(g) g.recipes["2387"] = "x" end, "leveling goal recipes are malformed")
+		refused(function(g) g.recipes["2387"].reagents = nil end, "leveling goal recipes are malformed")
+		refused(function(g) g.recipes["2387"].reagents = { { 2996 } } end, "leveling goal recipes are malformed")
+		refused(function(g) g.recipes["2387"].grey = "soon" end, "leveling goal recipes are malformed")
+		refused(function(g) g.recipes["abc"] = g.recipes["2387"] end, "leveling goal recipes are malformed")
+	end)
+
+	it("refuses skill numbers over 1000, so a pasted string cannot make the plan loop for ever", function()
+		refused(function(g) g.route[3].to = 2000000000; g.recipes["2387"].grey = 2000000001 end,
+			"route[3] to must be at most 1000")
+		refused(function(g) g.target = 1001; g.done.params.amount = 1001 end, "leveling goal target must be at most 1000")
+		refused(function(g) g.recipes["2387"].grey = 1001 end, "leveling goal recipes are malformed")
+		refused(function(g) g.recipes["2387"].grey = "2000000001" end, "leveling goal recipes are malformed")
+		refused(function(g) g.recipes["2387"].yellow = -1 end, "leveling goal recipes are malformed")
+		refused(function(g) g.route[4].to = 301 end, "route[4] to must be at most the goal target (300)")
+	end)
+
+	it("accepts skill numbers at the bound", function()
+		local Codec = loadCodec()
+		local g = levelingGoal()
+		g.target, g.done.params.amount = 1000, 1000
+		g.route[4].to = 1000
+		g.recipes["2389"].grey = 1000
+		g.recipes["2389"].yellow = 0
+		assert.is_true(Codec.validateGoal(g))
+	end)
+
+	it("refuses a recipe that makes less than one item", function()
+		refused(function(g) g.recipes["2387"].n = 0 end, "leveling goal recipes are malformed")
+		refused(function(g) g.recipes["2387"].n = "0" end, "leveling goal recipes are malformed")
+	end)
+
+	it("refuses a route over 200 entries (criterion 30)", function()
+		local g = levelingGoal()
+		g.route = {}
+		for i = 1, 201 do g.route[i] = { type = "learn", spell = i } end
+		g.recipes = nil
+		local Codec = loadCodec()
+		local ok, err = Codec.validateGoal(g)
+		assert.is_nil(ok)
+		assert.equal("route has too many entries", err)
+		g.route[201] = nil
+		assert.is_true(Codec.validateGoal(g))
+	end)
+
+	it("refuses a 301-character note and a 121-character label, counting characters not bytes", function()
+		refused(function(g) g.route[1].note = string.rep("n", 301) end, "route[1] note is too long")
+		refused(function(g) g.route[1].label = string.rep("l", 121) end, "route[1] label is too long")
+		local Codec = loadCodec()
+		local g = levelingGoal()
+		g.route[1].note = string.rep("n", 300)
+		g.route[1].label = string.rep("\195\169", 120)   -- 120 two-byte characters
+		assert.is_true(Codec.validateGoal(g))
+	end)
+
+	it("refuses kind on a v2 goal and v3 without a kind", function()
+		refused(function(g) g.v = 2 end, "goal kind requires schema version 3")
+		refused(function(g) g.v = 1 end, "goal kind requires schema version 3")
+		refused(function(g) g.v = 4 end, "unsupported goal schema version")
+		refused(function(g) g.kind = nil end, "unsupported goal schema version")
+		refused(function(g) g.kind = "gathering" end, "goal kind must be 'leveling'")
+	end)
+
+	it("refuses a bad scope, steps, profession, target, done and vendor", function()
+		refused(function(g) g.scope = "account" end, "leveling goal scope must be 'perchar'")
+		refused(function(g) g.steps = { { label = "L", evaluator = "flag", params = {} } } end, "leveling goal steps must be empty")
+		refused(function(g) g.steps = nil end, "leveling goal steps must be empty")
+		refused(function(g) g.profession = true end, "leveling goal profession must be a positive integer")
+		refused(function(g) g.target = 1.5 end, "leveling goal target must be a positive integer")
+		refused(function(g) g.done = nil end, "leveling goal done must be the skill evaluator")
+		refused(function(g) g.done.params.amount = 225 end, "leveling goal done must be the skill evaluator")
+		refused(function(g) g.done.params.extra = 1 end, "leveling goal done must be the skill evaluator")
+		refused(function(g) g.vendor = { 2320, "x" } end, "leveling goal vendor must be a list of item ids")
+		refused(function(g) g.vendor = { a = 1 } end, "leveling goal vendor must be a list of item ids")
+	end)
+
+	it("refuses bad route entries with the entry's index", function()
+		refused(function(g) g.route = nil end, "leveling goal route must be a list")
+		refused(function(g) g.route = {} end, "leveling goal route needs at least one entry")
+		refused(function(g) g.route = { a = 1 } end, "leveling goal route must be a list")
+		refused(function(g) g.route[2] = "x" end, "route[2] must be a table")
+		refused(function(g) g.route[2].type = "dance" end, "route[2] has an unknown type 'dance'")
+		refused(function(g) g.route[2].type = nil end, "route[2] has an unknown type")
+		refused(function(g) g.route[2].color = "red" end, "route[2] has an unknown key 'color'")
+		refused(function(g) g.route[1].to = 5 end, "route[1] has an unknown key 'to'")
+		refused(function(g) g.route[2].spell = 0 end, "route[2] spell must be a positive integer")
+		refused(function(g) g.route[1].cap = 100 end, "route[1] cap must be 75, 150, 225 or 300")
+		refused(function(g) g.route[3].to = nil end, "route[3] to must be a positive integer")
+		refused(function(g) g.route[2].item = -1 end, "route[2] item must be a positive integer")
+		refused(function(g) g.route[1].faction = "X" end, "route[1] faction must be 'A' or 'H'")
+		refused(function(g) g.route[2].level = 0 end, "route[2] level must be a positive integer")
+		refused(function(g) g.route[1].note = 5 end, "route[1] note must be a string")
+		refused(function(g) g.route[3].at = { map = 1 } end, "route[3] at is missing 'x'")
+		refused(function(g) g.route[4].to = 40 end, "route[4] to must be above the previous craft entry's to (40)")
+	end)
+
+	it("accepts the pack member form but not a v3 bundle wrapper, and normalizes member recipes", function()
+		local Codec = loadCodec()
+		local bundle = { v = 2, id = "pack:lv", rev = 1, name = "P", goals = { levelingGoal() } }
+		local str, err = Codec.encodeBundle(bundle)
+		assert.is_string(str, tostring(err))
+		local got = assert(Codec.decodeBundle(str))
+		assert.is_nil(got.goals[1].recipes["2387"])
+		assert.equal(2575, got.goals[1].recipes[2387].out)
+		bundle.v = 3
+		local nope, nerr = Codec.encodeBundle(bundle)
+		assert.is_nil(nope)
+		assert.equal("unsupported pack schema version", nerr)
+	end)
+
+	it("keeps accepting v1 and v2 goals", function()
+		local Codec = loadCodec()
+		for name, goal in pairs(fixtures()) do
+			assert.is_true(Codec.validateGoal(goal), name)
+		end
+	end)
+end)
+
+-- Criterion 14: a released addon (tag v2.1.0) refuses the v3 string by version.
+describe("goal codec v3 against the released codec (v2.1.0)", function()
+	local function releasedCodec()
+		local pipe = io.popen("git show v2.1.0:goals/codec.lua 2>&1")
+		if not pipe then return nil end
+		local src = pipe:read("*a")
+		pipe:close()
+		if not src or not src:find("^local _, ns = %.%.%.") then return nil end
+		local tmp = os.tmpname()
+		local fh = assert(io.open(tmp, "wb"))
+		fh:write(src)
+		fh:close()
+		local ns = {}
+		local chunk = assert(loadfile(tmp))
+		os.remove(tmp)
+		chunk("TiW", ns)
+		return ns.Goals.Codec
+	end
+
+	it("refuses the v3 import string with 'unsupported goal schema version'", function()
+		local old = releasedCodec()
+		if not old then
+			pending("tag v2.1.0 is not available here (git show failed)")
+			return
+		end
+		local goal = {
+			v = 3, id = "tiw:level", rev = 1, name = "Tailoring 1-300", kind = "leveling",
+			scope = "perchar", profession = 197, target = 300, steps = {},
+			done = { evaluator = "skill", params = { profession = 197, amount = 300 } },
+			route = { { type = "craft", spell = 2387, to = 40 } },
+		}
+		local got, err = old.decode(rawEncode(goal))
+		assert.is_nil(got)
+		assert.equal("unsupported goal schema version", err)
 	end)
 end)

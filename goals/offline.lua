@@ -85,7 +85,9 @@ end
 --       { index, label, result },                  -- result per §5 conventions
 --       { index, label, ineligible = true },       -- step `require` not met
 --       { index, label, visible = false },         -- §3a showif-hidden (no result)
---       ... } }
+--       ... },
+--       done = result }                            -- leveling goals only: goal-level
+--                                                  -- `done` for this character
 -- eligible = goal-level `require` (level + profession) vs meta (no require ->
 -- true; missing meta.level counts as 0, missing meta.professions as none).
 -- §4 unsupported steps (unknown evaluator, or params / showif that fail
@@ -131,7 +133,14 @@ function Offline.goalFor(charKey, goal)
 		steps[#steps + 1] = row
 	end
 
-	return { eligible = eligible, seen = rec.seen, steps = steps }
+	-- The goal-level `done` for this character, for a leveling goal only: it has no
+	-- steps, so its skill progress lives here. Any other goal takes the live `done`
+	-- (the presenter). nil without a `done` or with an unknown one.
+	local done
+	local doneDef = goal.kind == "leveling" and goal.done and ns.Goals.Registry.get(goal.done.evaluator)
+	if doneDef then done = doneDef.evaluate(goal.done.params, charKey) end
+
+	return { eligible = eligible, seen = rec.seen, steps = steps, done = done }
 end
 
 return ns

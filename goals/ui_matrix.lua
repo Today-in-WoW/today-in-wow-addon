@@ -32,7 +32,11 @@ local function cellText(c)
 	if not c then return "" end
 	local s = c.state
 	if s == "done" then return "|cff40ff40done|r" end
-	if s == "partial" then return "|cffffd100" .. tostring(c.done) .. "/" .. tostring(c.total) .. "|r" end
+	if s == "partial" then
+		-- a single number goal (a profession skill) shows its own n / m, else steps done
+		if c.progress and c.max then return "|cffffd100" .. c.progress .. " / " .. c.max .. "|r" end
+		return "|cffffd100" .. tostring(c.done) .. "/" .. tostring(c.total) .. "|r"
+	end
 	if s == "todo" then return "|cffc0c0c0todo|r" end
 	if s == "ineligible" then return "|cff808080n/a|r" end
 	if s == "nodata" then return "|cff808080?|r" end
@@ -40,6 +44,8 @@ local function cellText(c)
 	if s == "inactive" then return "|cff5c5c5c—|r" end   -- §3a: rotation down, nothing applies
 	return tostring(s)
 end
+
+Matrix.cellText = cellText   -- exposed for the specs
 
 -- "Name-Realm" -> "Name".
 local function shortName(key)

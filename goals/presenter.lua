@@ -78,14 +78,20 @@ local function charMeta(key, isCurrent)
 end
 
 -- Goal-level `done` evaluated LIVE (charKey = nil) — account-wide truth that
--- overrides any per-step state (e.g. the mount is already collected). false
--- when the goal declares no `done`, the evaluator is unknown, or it reads stale.
-local function goalLevelDone(goal)
-	if not goal.done then return false end
+-- overrides any per-step state (e.g. the mount is already collected). The result
+-- table, or nil when the goal declares no `done` or the evaluator is unknown.
+local function goalLevelResult(goal)
+	if not goal.done then return nil end
 	local def = ns.Goals.Registry.get(goal.done.evaluator)
-	if not def then return false end
-	local r = def.evaluate(goal.done.params, nil)
-	return r ~= nil and r.done == true
+	if not def then return nil end
+	return def.evaluate(goal.done.params, nil)
+end
+
+-- Is it done? false when the goal declares no `done`, the evaluator is unknown,
+-- or it reads stale.
+local function goalLevelDone(goal)
+	local r = goalLevelResult(goal)
+	return r ~= nil and r.done == true, r
 end
 
 -- Does step `index` of `goal` weigh on the goal's aggregate? Not when its
@@ -145,6 +151,22 @@ local function aggregate(results, eligible, goalDone)
 		agg.state = "stale"
 	else
 		agg.state = "todo"
+	end
+	return agg
+end
+
+-- A leveling goal has no counting step, so nothing to count in its cell: the
+-- goal-level `done` result is the number worth showing: progress / max (143 / 300),
+-- `partial` once it has started and `stale` when the skill cannot be read. A goal
+-- without `kind` keeps the cell its steps give it, whatever its `done` reports.
+local function withDoneProgress(goal, agg, r)
+	if goal.kind ~= "leveling" then return agg end
+	if agg.total ~= 0 or not r or agg.state == "done" or agg.state == "ineligible" then return agg end
+	if r.progress ~= nil and r.max ~= nil then
+		agg.progress, agg.max = r.progress, r.max
+		if r.progress > 0 then agg.state = "partial" end
+	elseif r.stale then
+		agg.state = "stale"
 	end
 	return agg
 end
@@ -213,13 +235,32 @@ local function currentEligible(goal)
 	return true
 end
 
+-- An offline character's aggregate for one goal (`g` = Offline.goalFor's row).
+-- A leveling goal's `done` is that character's own answer (goalFor evaluates it
+-- with charKey), so a profession skill does not inherit the live character's.
+-- Any other goal takes the live goal-level `done` (`goalDone`) on every column.
+local function offlineAggregate(goal, g, goalDone)
+	if goal.kind ~= "leveling" then
+		return aggregate(effectiveResults(goal.id, g.steps), g.eligible, goalDone)
+	end
+	local r = g.done
+	return withDoneProgress(goal,
+		aggregate(effectiveResults(goal.id, g.steps), g.eligible, r ~= nil and r.done == true), r)
+end
+
 -- Shared per-goal view-model entry for the display surfaces. `rows` = the current
 -- character's flatVM rows for this goal; `goalDone` = goal-level `done` (live).
 -- Goal-level done completes the goal "regardless of per-character step state"
 -- (§2): when true, steps render struck (result forced done) so a done goal isn't
 -- an active checklist under a 1/1 header. nextAlt is added by the caller.
-local function goalEntry(goal, rows, goalDone)
+local routeTarget   -- a leveling goal's current route spot; defined with the leveling display below
+
+local function goalEntry(goal, rows, goalDone, doneResult)
 	local agg = aggregate(effectiveResults(goal.id, rows), currentEligible(goal), goalDone)
+	-- A leveling goal has no steps: its count is the skill (143 / 300), as in the matrix.
+	if goal.kind == "leveling" then
+		agg = withDoneProgress(goal, agg, doneResult or goalLevelResult(goal))
+	end
 	local ignored = ns.Goals.Store.ignoredSet(goal.id)
 	local steps = {}
 	for i = 1, #(rows or {}) do
@@ -243,7 +284,215 @@ local function goalEntry(goal, rows, goalDone)
 		progress = agg.progress, max = agg.max,
 		steps = steps,
 		allHidden = allHidden(rows),   -- §3a: every step showif-hidden right now
+		routeAt = goal.kind == "leveling" and routeTarget(goal) or nil,
 	}
+end
+
+-- ---------------------------------------------------------------------------
+-- Leveling goals (profession leveling D8). A leveling goal has no steps, so the
+-- two surfaces draw from Engine.levelingView instead of the flat rows:
+--   Presenter.levelingPinned(vm) → { header, current? }       the pinned section
+--   Presenter.levelingDetail(vm) → { header, materials, entries }   the /tiw window
+-- Both return nil for no view, and { header, error } for a goal that cannot be
+-- planned. Every number is the vm's own: a failed craft lowers `have` and raises
+-- `missing` in the plan, and nothing here recomputes it.
+--
+-- Names come from the client, never from the goal: spell names and rank subtext
+-- (C_Spell.GetSpellName, GetSpellSubtext; SpellDocumentation, fdid 4637244) and item
+-- names (C_Item.GetItemNameByID; ItemDocumentation, fdid 4637136). Data the client
+-- has not cached reads nil; it shows as "spell 123" / "item 456", is requested once
+-- (RequestLoadSpellData, RequestLoadItemDataByID), and the UI redraws when
+-- SPELL_DATA_LOAD_RESULT / GET_ITEM_INFO_RECEIVED fires. Every rank spell is named
+-- "Tailoring", so a rank entry takes its rank name from the spell's subtext.
+-- ---------------------------------------------------------------------------
+
+local requestedSpells, requestedItems = {}, {}   -- asked once each: a name that never comes must not loop
+
+local function requestSpell(id)
+	if requestedSpells[id] then return end
+	requestedSpells[id] = true
+	local S = C_Spell
+	if S and S.RequestLoadSpellData then S.RequestLoadSpellData(id) end
+end
+
+-- Did a leveling display ask the client to load this spell? The UI redraws on the load
+-- events of those spells only.
+function Presenter.spellRequested(id)
+	return requestedSpells[id] == true
+end
+
+local function spellName(id)
+	local S = C_Spell
+	local name = S and S.GetSpellName and S.GetSpellName(id)
+	if type(name) == "string" and name ~= "" then return name end
+	requestSpell(id)
+	return nil
+end
+
+-- The rank name of a profession spell ("Journeyman"); nil while it is not cached.
+local function spellRank(id)
+	local S = C_Spell
+	local sub = S and S.GetSpellSubtext and S.GetSpellSubtext(id)
+	if type(sub) == "string" and sub ~= "" then return sub end
+	requestSpell(id)
+	return nil
+end
+
+local function itemName(id)
+	local CI = C_Item
+	local name
+	if CI and CI.GetItemNameByID then name = CI.GetItemNameByID(id)
+	elseif CI and CI.GetItemInfo then name = CI.GetItemInfo(id) end
+	if type(name) == "string" and name ~= "" then return name end
+	if not requestedItems[id] then
+		requestedItems[id] = true
+		if CI and CI.RequestLoadItemDataByID then CI.RequestLoadItemDataByID(id) end
+	end
+	return nil
+end
+
+local function itemLabel(id) return itemName(id) or ("item " .. tostring(id)) end
+
+local function levelingHeader(vm)
+	local rec = ns.Goals.Store.get(vm.goalId)
+	return { name = rec and rec.goal.name or vm.goalId, skill = vm.skill, target = vm.target }
+end
+
+-- The entry's line, generated from the client's names, and the author's label beside it
+-- (a trainer: "Learn Journeyman Tailoring  Sellandus (Stormwind)"):
+--   rank  → "Learn Journeyman Tailoring"   craft → "Linen Belt to 40"   learn → "Learn Silk Hood"
+-- Returns text, label. When the generated name is not available (no rank name, an
+-- uncached spell) a non-empty label becomes the text, and there is no second label.
+local function entryText(e)
+	local label = (type(e.label) == "string" and e.label ~= "") and e.label or nil
+	local name = spellName(e.spell)
+	if e.type == "rank" then
+		local rank = spellRank(e.spell)
+		if label and not (name and rank) then return label, nil end
+		return "Learn " .. (rank and (rank .. " ") or "") .. (name or ("spell " .. tostring(e.spell))), label
+	end
+	if label and not name then return label, nil end
+	name = name or ("spell " .. tostring(e.spell))
+	if e.type == "learn" then return "Learn " .. name, label end
+	return name .. (e.to and (" to " .. tostring(e.to)) or ""), label
+end
+
+-- The craft count is an estimate, so it always says "about".
+local function craftsText(e)
+	local n = e.type == "craft" and e.crafts
+	if type(n) ~= "number" or n <= 0 then return nil end
+	return "about " .. n .. (n == 1 and " more craft" or " more crafts")
+end
+
+local function missingText(prefix, missing)
+	if not missing or #missing == 0 then return nil end
+	local parts = {}
+	for _, m in ipairs(missing) do parts[#parts + 1] = m.count .. " " .. itemLabel(m.item) end
+	return prefix .. table.concat(parts, ", ")
+end
+
+local function levelText(e)
+	return e.needsLevel and ("needs level " .. e.needsLevel) or nil
+end
+
+-- The spot of a leveling goal's current route entry, for Directions:
+-- { index = <route index>, at, label } with label the entry's label (the trainer or
+-- vendor) or else its text. nil with no plan, a complete goal, or a current entry
+-- without `at`.
+routeTarget = function(goal)
+	local Engine = ns.Goals.Engine
+	local vm = Engine and Engine.levelingView and Engine.levelingView(goal.id)
+	if not (vm and vm.current) or vm.complete then return nil end
+	for _, e in ipairs(vm.entries) do
+		if e.index == vm.current then
+			if not e.at then return nil end
+			local text, label = entryText(e)
+			return { index = e.index, at = e.at, label = label or text }
+		end
+	end
+	return nil
+end
+
+-- The pinned section: the header and the entry that is current now, nothing else.
+function Presenter.levelingPinned(vm)
+	if not vm then return nil end
+	local out = { header = levelingHeader(vm) }
+	if vm.error then out.error = vm.error; return out end
+	if vm.complete then return out end
+	for _, e in ipairs(vm.entries) do
+		if e.index == vm.current then
+			local text, label = entryText(e)
+			out.current = { text = text, label = label, crafts = craftsText(e),
+			                missingText = missingText("missing: ", e.missing),
+			                needsLevel = e.needsLevel, levelText = levelText(e) }
+			break
+		end
+	end
+	return out
+end
+
+local MARK = { done = "x", current = ">" }
+
+-- The /tiw window: the materials list, then every visible entry marked done, current or waiting.
+function Presenter.levelingDetail(vm)
+	if not vm then return nil end
+	local out = { header = levelingHeader(vm), materials = {}, entries = {} }
+	if vm.error then out.error = vm.error; return out end
+	for _, m in ipairs(vm.materials) do
+		out.materials[#out.materials + 1] = { name = itemLabel(m.item), item = m.item, have = m.have,
+			need = m.need, vendor = m.vendor == true, covered = m.have >= m.need }
+	end
+	for _, e in ipairs(vm.entries) do
+		local text, label = entryText(e)
+		out.entries[#out.entries + 1] = { index = e.index, mark = MARK[e.state] or " ",
+			text = text, label = label, note = e.note,
+			crafts = e.state == "current" and craftsText(e) or nil,
+			missingText = missingText("missing in bags: ", e.missing),
+			needsLevel = e.needsLevel, levelText = levelText(e) }
+	end
+	return out
+end
+
+-- The last view the engine gave, per goal. The engine has no view for about a
+-- debounce after every activation change; the panel keeps what it drew until the
+-- next plan arrives. An inactive goal has no plan to keep. The kept view belongs to the
+-- goal table it was planned from: an update or a reinstall installs a new table, so an
+-- edited route never shows its old view.
+local lastLevelingView = {}   -- goal id -> { goal = goal table, vm = view }
+
+local function levelingViewFor(rec)
+	local id = rec.goal.id
+	local Engine = ns.Goals.Engine
+	local vm = Engine and Engine.levelingView and Engine.levelingView(id)
+	if vm then lastLevelingView[id] = { goal = rec.goal, vm = vm }; return vm end
+	local kept = lastLevelingView[id]
+	return rec.state.active and kept and kept.goal == rec.goal and kept.vm or nil
+end
+
+-- Hang the surface's leveling content on a goal entry (nothing for a goal without kind).
+-- surface: "pinned" or "detail".
+local function withLeveling(entry, rec, surface)
+	local goal = rec.goal
+	if goal.kind ~= "leveling" then return entry end
+	local vm = levelingViewFor(rec)
+	if not vm then
+		-- An inactive goal is never planned: it says how to get a route, not that one is coming.
+		entry.leveling = { header = { name = goal.name, target = goal.target }, notPlanned = true,
+		                   inactive = not rec.state.active }
+	elseif surface == "pinned" then
+		entry.leveling = Presenter.levelingPinned(vm)
+	else
+		entry.leveling = Presenter.levelingDetail(vm)
+	end
+	return entry
+end
+
+-- "3 steps", or "1 route entry": the size of a goal for the import preview. A leveling
+-- goal has no steps; it counts route entries.
+function Presenter.sizeText(goal)
+	local count, one, many = #goal.steps, "step", "steps"
+	if goal.kind == "leveling" then count, one, many = #goal.route, "route entry", "route entries" end
+	return count .. " " .. (count == 1 and one or many)
 end
 
 -- First OTHER known character assigned, eligible, and not yet done for a perchar
@@ -321,9 +570,13 @@ function Presenter.pinned(flatVM)
 		-- its rotation isn't up, there is nothing actionable to show.
 		if rec.state.active and inSeason(rec.goal) and not allHidden(byId[rec.goal.id]) then
 			local goal = rec.goal
-			local goalDone = goalLevelDone(goal)
-			local entry = goalEntry(goal, byId[goal.id], goalDone)
-			entry.nextAlt = nextAltFor(goal, rec.state, goalDone, current)
+			local goalDone, doneResult = goalLevelDone(goal)
+			local entry = goalEntry(goal, byId[goal.id], goalDone, doneResult)
+			withLeveling(entry, rec, "pinned")
+			-- A leveling goal shows its header and current entry only: no alt hint.
+			if goal.kind ~= "leveling" then
+				entry.nextAlt = nextAltFor(goal, rec.state, goalDone, current)
+			end
 			local doneHere = hideGoals and entry.state == "done"
 			-- done here + nobody else needs it -> hidden; done here + an alt needs it
 			-- -> kept but demoted to the bottom (store order is untouched).
@@ -352,7 +605,8 @@ function Presenter.library(flatVM)
 	local function section(recs)
 		local list = {}
 		for _, rec in ipairs(recs) do
-			list[#list + 1] = goalEntry(rec.goal, byId[rec.goal.id], goalLevelDone(rec.goal))
+			list[#list + 1] = withLeveling(
+				goalEntry(rec.goal, byId[rec.goal.id], goalLevelDone(rec.goal)), rec, "detail")
 		end
 		return list
 	end
@@ -361,12 +615,13 @@ end
 
 -- The current character's entry for ONE installed goal, as the pinned panel and
 -- the goals window build it (same aggregate, same step list). nil when the goal
--- is not installed or flatVM holds no row for it.
+-- is not installed, or flatVM holds no row for it and it is not a leveling goal
+-- (which has no steps, so no rows).
 function Presenter.goalEntryFor(flatVM, goalId)
 	local rec = ns.Goals.Store.get(goalId)
 	if not rec then return nil end
 	local rows = groupByGoal(flatVM)[goalId]
-	if not rows then return nil end
+	if not rows and rec.goal.kind ~= "leveling" then return nil end
 	return goalEntry(rec.goal, rows, goalLevelDone(rec.goal))
 end
 
@@ -423,10 +678,10 @@ function Presenter.matrix(flatVM)
 	local goals = {}
 	for _, rec in ipairs(active) do
 		local goal = rec.goal
-		local goalDone = goalLevelDone(goal)
+		local goalDone, doneResult = goalLevelDone(goal)
 		local currentInactive = allHidden(byId[goal.id])
-		local currentCell = currentInactive and { state = "inactive" } or aggregate(
-			effectiveResults(goal.id, byId[goal.id]), currentEligible(goal), goalDone)
+		local currentCell = currentInactive and { state = "inactive" } or withDoneProgress(goal, aggregate(
+			effectiveResults(goal.id, byId[goal.id]), currentEligible(goal), goalDone), doneResult)
 
 		local cells, anyActive, anyInactive = {}, false, false
 		for _, col in ipairs(chars) do
@@ -450,7 +705,7 @@ function Presenter.matrix(flatVM)
 				elseif allHidden(g.steps) then
 					cells[key] = { state = "inactive" }
 				else
-					cells[key] = aggregate(effectiveResults(goal.id, g.steps), g.eligible, goalDone)
+					cells[key] = offlineAggregate(goal, g, goalDone)
 				end
 			end
 			local s = cells[key].state
@@ -528,7 +783,7 @@ function Presenter.goalChars(flatVM, goalId)
 			elseif allHidden(g.steps) then
 				cell = { state = "inactive" }
 			else
-				cell = aggregate(effectiveResults(goalId, g.steps), g.eligible, goalDone)
+				cell = offlineAggregate(goal, g, goalDone)
 			end
 		end
 		local class

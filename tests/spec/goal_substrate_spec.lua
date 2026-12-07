@@ -29,6 +29,8 @@ local function harness()
 	_G.C_CurrencyInfo = nil
 	_G.C_QuestLog = nil
 	_G.C_WeeklyRewards = nil
+	_G.GetProfessions = nil
+	_G.GetProfessionInfo = nil
 
 	local ns = {}
 	ns.charKey = function() return UnitName("player") .. "-" .. GetRealmName() end   -- the retail key core/namespace.lua builds
@@ -135,6 +137,84 @@ end)
 -- ---------------------------------------------------------------------------
 -- charKey
 -- ---------------------------------------------------------------------------
+
+-- Professions: GetProfessionInfo returns name, texture, rank, maxRank, numSpells,
+-- spellOffset, skillLine (the Forever client's Camelot ProfessionsBook reads it
+-- this way, fdid 7580731).
+local function stubProfessions(list)
+	_G.GetProfessions = function()
+		local idx = {}
+		for i = 1, #list do idx[i] = i end
+		return unpack(idx)
+	end
+	_G.GetProfessionInfo = function(i)
+		local p = list[i]
+		if not p then return nil end
+		return "P", nil, p.rank, p.max, 0, 0, p.line
+	end
+end
+
+describe("Substrate.capture — meta.skills", function()
+	it("records each known profession's rank and max beside meta.professions", function()
+		local ns = harness()
+		stubProfessions({ { line = 197, rank = 143, max = 150 }, { line = 164, rank = 75, max = 75 } })
+		ns.Goals.Substrate.capture()
+		local meta = ns.Goals.Store.getSubstrate(KEY).meta
+		assert.same({ 164, 197 }, meta.professions)
+		assert.same({ [197] = { rank = 143, max = 150 }, [164] = { rank = 75, max = 75 } }, meta.skills)
+	end)
+
+	it("no profession API: skills is an empty table, never nil or an error", function()
+		local ns = harness()
+		ns.Goals.Substrate.capture()
+		assert.same({}, ns.Goals.Store.getSubstrate(KEY).meta.skills)
+	end)
+
+	it("captureProfessions rebuilds professions and skills only", function()
+		local ns = harness()
+		stubQuests({ 5 })
+		ns.Goals.Substrate.capture()
+		stubProfessions({ { line = 197, rank = 144, max = 150 } })
+		ns.Goals.Substrate.captureProfessions()
+		local rec = ns.Goals.Store.getSubstrate(KEY)
+		assert.same({ [197] = { rank = 144, max = 150 } }, rec.meta.skills)
+		assert.same({ 197 }, rec.meta.professions)
+		assert.equal(80, rec.meta.level)   -- the rest of meta is untouched
+		assert.equal("5", rec.quests)
+	end)
+
+	it("an empty read empties meta.professions as before but keeps meta.skills (the client answers empty while it loads)", function()
+		local ns = harness()
+		stubProfessions({ { line = 197, rank = 143, max = 150 } })
+		ns.Goals.Substrate.capture()
+		stubProfessions({})
+		ns.Goals.Substrate.captureProfessions()
+		local meta = ns.Goals.Store.getSubstrate(KEY).meta
+		assert.same({}, meta.professions)
+		assert.same({ [197] = { rank = 143, max = 150 } }, meta.skills)
+		ns.Goals.Substrate.capture()   -- the full capture does the same
+		meta = ns.Goals.Store.getSubstrate(KEY).meta
+		assert.same({}, meta.professions)
+		assert.same({ [197] = { rank = 143, max = 150 } }, meta.skills)
+	end)
+
+	it("an empty read on a character with no known professions stays empty", function()
+		local ns = harness()
+		ns.Goals.Substrate.capture()
+		stubProfessions({})
+		ns.Goals.Substrate.captureProfessions()
+		local meta = ns.Goals.Store.getSubstrate(KEY).meta
+		assert.same({}, meta.professions)
+		assert.same({}, meta.skills)
+	end)
+
+	it("captureProfessions is a no-op before any capture", function()
+		local ns = harness()
+		stubProfessions({ { line = 197, rank = 1, max = 75 } })
+		assert.is_true(pcall(ns.Goals.Substrate.captureProfessions))
+		assert.is_nil(ns.Goals.Store.getSubstrate(KEY))
+	end)
+end)
 
 describe("Substrate.charKey", function()
 	it("is Name-Realm, same scheme as TiWDB.characters", function()
@@ -382,6 +462,20 @@ end)
 -- ---------------------------------------------------------------------------
 
 describe("Substrate event wiring", function()
+	it("SKILL_LINES_CHANGED refreshes the skills after the debounce, once per burst", function()
+		local ns, mock = harness()
+		mock.fireEvent("PLAYER_LOGIN")
+		local calls = 0
+		_G.GetProfessions = function() calls = calls + 1; return 1 end
+		_G.GetProfessionInfo = function() return "Tailoring", nil, 144, 150, 0, 0, 197 end
+		mock.fireEvent("SKILL_LINES_CHANGED")
+		mock.fireEvent("SKILL_LINES_CHANGED")
+		assert.equal(0, calls)   -- nothing until the debounce elapses
+		mock.advance(ns.Goals.Substrate.DEBOUNCE + 0.1)
+		assert.equal(1, calls)
+		assert.same({ [197] = { rank = 144, max = 150 } }, ns.Goals.Store.getSubstrate(KEY).meta.skills)
+	end)
+
 	it("PLAYER_LOGIN triggers a full capture", function()
 		local ns, mock = harness()
 		stubQuests({ 7 })

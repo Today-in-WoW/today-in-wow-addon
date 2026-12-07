@@ -42,6 +42,9 @@ core\fingerprint.lua
 core\export.lua
 goals\registry.lua
 goals\codec.lua
+goals\leveling_plan.lua
+goals\leveling_reader.lua
+goals\leveling_craft.lua
 goals\store.lua
 goals\sync.lua
 goals\engine.lua
@@ -76,6 +79,7 @@ goals\evaluators\taskquest.lua
 goals\evaluators\vault.lua
 goals\evaluators\item.lua
 goals\evaluators\waypoint.lua
+goals\evaluators\skill.lua
 goals\evaluators\group.lua
 goals\dev.lua
 collectors\basics.lua

@@ -14,9 +14,12 @@ ns = ns or {}
 --      AFTER inflate (the real anti-bomb line: deflate expands ~1000:1), step
 --      count cap (UX sanity). Caps police bombs, not thorough authors (§8).
 --   2. shape — required fields and types per §2/§3 (v, id, rev, name, scope,
---      steps[].label/evaluator/params). Schema v must be 1 or 2; `showif`
---      (§3a conditional step visibility) requires v = 2 — a v1 string carrying
+--      steps[].label/evaluator/params). Schema v must be 1, 2 or 3; `showif`
+--      (§3a conditional step visibility) requires v >= 2 — a v1 string carrying
 --      it is malformed by definition, so old addons never half-interpret one.
+--      A goal with a `kind` (v = 3, kind "leveling") takes the leveling rules
+--      below instead of the step rules; v = 3 without a kind is refused. The
+--      pack bundle wrapper stays v 1 or 2.
 -- Capability (which evaluators exist) is NOT codec's job — that's
 -- Registry.unsupportedSteps at install time, so unknown evaluators degrade
 -- per-step instead of failing the decode.
@@ -30,7 +33,8 @@ local Codec = {}
 ns.Goals.Codec = Codec
 
 Codec.FORMAT       = 1                          -- transport version (prefix)
-Codec.SCHEMAS      = { [1] = true, [2] = true } -- accepted goal/pack schema versions (goal.v)
+Codec.SCHEMAS      = { [1] = true, [2] = true, [3] = true } -- accepted goal schema versions (goal.v); 3 = leveling
+Codec.BUNDLE_SCHEMAS = { [1] = true, [2] = true }   -- accepted pack wrapper versions (a bundle is never v3)
 Codec.PREFIX       = "!TIWG:" .. Codec.FORMAT .. "!"
 Codec.PREFIX_PACK  = "!TIWGP:" .. Codec.FORMAT .. "!"   -- pack bundle (multi-goal)
 Codec.MAX_INPUT    = 64 * 1024                  -- pasted chars, checked pre-inflate
@@ -146,9 +150,191 @@ local function checkAt(at, where)
 	return true
 end
 
+-- ---------------------------------------------------------------------------
+-- v3 leveling goal (kind = "leveling"). Mirrors tiw-backend/app/core/leveling_route.py:
+-- same rules, same caps, same messages, same order, so the first failure matches the
+-- site's. Structure only: `to` against a recipe's grey threshold is the site's alone.
+-- ---------------------------------------------------------------------------
+local MAX_ROUTE_ENTRIES = 200
+local MAX_NOTE          = 300
+local MAX_LABEL         = 120
+local MAX_SKILL         = 1000   -- no profession skill goes higher; the plan loops once per point
+local RANK_CAPS = { [75] = true, [150] = true, [225] = true, [300] = true }
+local COMMON_KEYS = { type = true, note = true, faction = true, level = true, at = true, label = true }
+local TYPE_KEYS = {
+	rank  = { spell = true, cap = true },
+	craft = { spell = true, to = true },
+	learn = { spell = true, item = true },
+}
+
+local function positiveInt(v)
+	return isInt(v) and v > 0
+end
+
+-- Characters, not bytes: a UTF-8 note is capped like the site's Python len().
+local function charCount(s)
+	return select(2, s:gsub("[^\128-\191]", ""))
+end
+
+-- A table that is a list: keys are exactly 1..n.
+local function isList(t)
+	if type(t) ~= "table" then return false end
+	local n = 0
+	for _ in pairs(t) do n = n + 1 end
+	return n == #t
+end
+
+local function isEmptyTable(t)
+	return type(t) == "table" and next(t) == nil
+end
+
+local function checkLevelingEntry(i, entry)
+	local where = "route[" .. i .. "]"
+	if type(entry) ~= "table" then return nil, where .. " must be a table" end
+	local kind = entry.type
+	if not (type(kind) == "string" and TYPE_KEYS[kind]) then
+		return nil, where .. " has an unknown type" .. (type(kind) == "string" and (" '" .. kind .. "'") or "")
+	end
+	local unknown = {}
+	for key in pairs(entry) do
+		if not (COMMON_KEYS[key] or TYPE_KEYS[kind][key]) then unknown[#unknown + 1] = tostring(key) end
+	end
+	if #unknown > 0 then
+		table.sort(unknown)
+		return nil, where .. " has an unknown key '" .. unknown[1] .. "'"
+	end
+	if not positiveInt(entry.spell) then return nil, where .. " spell must be a positive integer" end
+	if kind == "rank" and not (isInt(entry.cap) and RANK_CAPS[entry.cap]) then
+		return nil, where .. " cap must be 75, 150, 225 or 300"
+	end
+	if kind == "craft" and not positiveInt(entry.to) then return nil, where .. " to must be a positive integer" end
+	if kind == "craft" and entry.to > MAX_SKILL then return nil, where .. " to must be at most " .. MAX_SKILL end
+	if entry.item ~= nil and not positiveInt(entry.item) then return nil, where .. " item must be a positive integer" end
+	if entry.faction ~= nil and entry.faction ~= "A" and entry.faction ~= "H" then
+		return nil, where .. " faction must be 'A' or 'H'"
+	end
+	if entry.level ~= nil and not positiveInt(entry.level) then return nil, where .. " level must be a positive integer" end
+	for _, field in ipairs({ { "note", MAX_NOTE }, { "label", MAX_LABEL } }) do
+		local text = entry[field[1]]
+		if text ~= nil then
+			if type(text) ~= "string" then return nil, where .. " " .. field[1] .. " must be a string" end
+			if charCount(text) > field[2] then
+				return nil, where .. " " .. field[1] .. " is too long (at most " .. field[2] .. " characters)"
+			end
+		end
+	end
+	if entry.at ~= nil then
+		local aok, aerr = checkAt(entry.at, where)
+		if not aok then return nil, aerr end
+	end
+	return true
+end
+
+local function checkLevelingRoute(route, target)
+	if not isList(route) then return nil, "leveling goal route must be a list" end
+	if #route == 0 then return nil, "leveling goal route needs at least one entry" end
+	if #route > MAX_ROUTE_ENTRIES then return nil, "route has too many entries" end
+	for i = 1, #route do
+		local ok, err = checkLevelingEntry(i, route[i])
+		if not ok then return nil, err end
+	end
+	-- `to` rises along the route as each faction sees it: an entry without a faction is in both
+	-- views, so an Alliance and a Horde recipe may cover the same range side by side.
+	local previousTo = {}
+	for i = 1, #route do
+		local entry = route[i]
+		if entry.type == "craft" then
+			local views = (entry.faction == "A" or entry.faction == "H") and { entry.faction } or { "A", "H" }
+			local before
+			for _, v in ipairs(views) do
+				if previousTo[v] and (not before or previousTo[v] > before) then before = previousTo[v] end
+			end
+			if before and entry.to <= before then
+				return nil, "route[" .. i .. "] to must be above the previous craft entry's to (" .. before .. ")"
+			end
+			if entry.to > target then
+				return nil, "route[" .. i .. "] to must be at most the goal target (" .. target .. ")"
+			end
+			for _, v in ipairs(views) do previousTo[v] = entry.to end
+		end
+	end
+	return true
+end
+
+-- A number, or a string of digits (JSON keys and ids arrive as strings).
+local function numeric(v)
+	if type(v) == "string" then return v:match("^%-?%d+$") ~= nil end
+	return isInt(v)
+end
+
+-- Every field LevelingPlan.normalizeRecipes reads is present and numeric, so it cannot raise;
+-- `n` is at least 1 and yellow and grey lie in 0..MAX_SKILL.
+local function recipesWellFormed(recipes)
+	for spell, r in pairs(recipes) do
+		if not numeric(spell) or type(r) ~= "table" then return false end
+		if not (numeric(r.out) and numeric(r.n) and numeric(r.yellow) and numeric(r.grey)) then return false end
+		if tonumber(r.n) < 1 then return false end
+		for _, v in ipairs({ r.yellow, r.grey }) do
+			local n = tonumber(v)
+			if n < 0 or n > MAX_SKILL then return false end
+		end
+		if not isList(r.reagents) then return false end
+		for k = 1, #r.reagents do
+			local pair = r.reagents[k]
+			if not (isList(pair) and #pair == 2 and numeric(pair[1]) and numeric(pair[2])) then return false end
+		end
+	end
+	return true
+end
+
+-- true, normalizedRecipes-or-nil  |  nil, err. Does not change the goal.
+local function checkLeveling(goal)
+	if goal.kind ~= "leveling" then return nil, "goal kind must be 'leveling'" end
+	if goal.v ~= 3 then return nil, "goal kind requires schema version 3" end
+	if goal.scope ~= "perchar" then return nil, "leveling goal scope must be 'perchar'" end
+	if not isEmptyTable(goal.steps) then return nil, "leveling goal steps must be empty" end
+	local profession, target = goal.profession, goal.target
+	if not positiveInt(profession) then return nil, "leveling goal profession must be a positive integer" end
+	if not positiveInt(target) then return nil, "leveling goal target must be a positive integer" end
+	if target > MAX_SKILL then return nil, "leveling goal target must be at most " .. MAX_SKILL end
+	local done = goal.done
+	local params = type(done) == "table" and done.params
+	local doneOk = type(done) == "table" and done.evaluator == "skill" and type(params) == "table"
+		and params.profession == profession and params.amount == target
+	if doneOk then
+		for k in pairs(params) do
+			if k ~= "profession" and k ~= "amount" then doneOk = false end
+		end
+	end
+	if not doneOk then return nil, "leveling goal done must be the skill evaluator for the profession and target" end
+	if goal.vendor ~= nil then
+		local vendorOk = isList(goal.vendor)
+		if vendorOk then
+			for _, item in ipairs(goal.vendor) do
+				if not positiveInt(item) then vendorOk = false end
+			end
+		end
+		if not vendorOk then return nil, "leveling goal vendor must be a list of item ids" end
+	end
+	local rok, rerr = checkLevelingRoute(goal.route, target)
+	if not rok then return nil, rerr end
+	if goal.recipes == nil then return true end
+	if type(goal.recipes) ~= "table" then return nil, "leveling goal recipes must be a table" end
+	if not recipesWellFormed(goal.recipes) then return nil, "leveling goal recipes are malformed" end
+	local bySpell = ns.Goals.LevelingPlan.normalizeRecipes(goal.recipes)
+	for i, entry in ipairs(goal.route) do
+		if entry.type == "craft" and bySpell[entry.spell] == nil then
+			return nil, "route[" .. i .. "] craft spell " .. entry.spell .. " has no recipe"
+		end
+	end
+	return true, bySpell
+end
+
 -- The shape gate shared by encode and decode: we never emit a string we would
 -- reject. Required fields + types per §2/§3; capability (which evaluators
 -- exist) is NOT checked here — that's Registry.unsupportedSteps at install.
+-- Returns true (plus, for a leveling goal with recipes, their numeric-key form —
+-- the caller decides whether to install it), or nil, err. Never changes the goal.
 local function checkShape(goal)
 	if type(goal) ~= "table" then return nil, "not a goal table" end
 	if not Codec.SCHEMAS[goal.v] then return nil, "unsupported goal schema version" end
@@ -169,6 +355,8 @@ local function checkShape(goal)
 		local aok, aerr = checkAt(goal.at, "goal")
 		if not aok then return nil, aerr end
 	end
+	if goal.kind ~= nil then return checkLeveling(goal) end
+	if goal.v == 3 then return nil, "unsupported goal schema version" end   -- v3 is the leveling format only
 	if type(goal.steps) ~= "table" then return nil, "goal steps required" end
 	if #goal.steps == 0 then return nil, "goal needs at least one step" end
 	for i = 1, #goal.steps do
@@ -202,21 +390,25 @@ end
 -- A pack bundle { v, id, rev, name?, goals[] } (goal-format-v1 §5 / bundle
 -- envelope). Mirrors the backend's validate_bundle: wrapper fields + every member
 -- goal must pass checkShape. Never emit/accept a bundle a per-goal install rejects.
+-- true, recipesByMember (the numeric-key recipes checkShape made, by member index; nil
+-- for a member without any)  |  nil, err. Does not change the bundle.
 local function checkBundleShape(b)
 	if type(b) ~= "table" then return nil, "not a pack table" end
-	if not Codec.SCHEMAS[b.v] then return nil, "unsupported pack schema version" end
+	if not Codec.BUNDLE_SCHEMAS[b.v] then return nil, "unsupported pack schema version" end
 	if type(b.id) ~= "string" or b.id == "" then return nil, "pack id required" end
 	if type(b.rev) ~= "number" then return nil, "pack rev required" end
 	if b.name ~= nil and type(b.name) ~= "string" then return nil, "pack name must be a string" end
 	if type(b.goals) ~= "table" then return nil, "pack goals required" end
 	if #b.goals == 0 then return nil, "pack needs at least one goal" end
 	if #b.goals > Codec.MAX_PACK_GOALS then return nil, "pack has too many goals" end
+	local recipesByMember = {}
 	for i = 1, #b.goals do
 		local gok, gerr = checkShape(b.goals[i])
 		if not gok then return nil, "pack goal " .. i .. ": " .. gerr end
+		recipesByMember[i] = gerr or false   -- checkShape's second value is the recipes on success
 		if #b.goals[i].steps > Codec.MAX_STEPS then return nil, "pack goal " .. i .. " has too many steps" end
 	end
-	return true
+	return true, recipesByMember
 end
 
 -- goal table -> "!TIWG:1!…" string, or nil, err (shape failure / libs missing).
@@ -257,15 +449,23 @@ function Codec.decode(str)
 	return goal
 end
 
+-- A valid leveling goal is installed with numeric recipe keys and ids (they arrive
+-- as strings from JSON). Everything that accepts a goal goes through here.
+local function installRecipes(goal, recipes)
+	if recipes then goal.recipes = recipes end
+end
+
 -- The full shape contract for a goal table, independent of transport: shape +
 -- the step cap. Exported because the site→addon payload (goals/sync.lua) carries
 -- goal tables as literal Lua rather than encoded strings, and must enforce the
 -- SAME rules the import box does — one contract, not two.
+-- A valid leveling goal comes out with `recipes` in numeric-key form.
 -- true, or nil, err.
 function Codec.validateGoal(goal)
-	local ok, err = checkShape(goal)
-	if not ok then return nil, err end
+	local ok, recipes = checkShape(goal)
+	if not ok then return nil, recipes end
 	if #goal.steps > Codec.MAX_STEPS then return nil, "goal has too many steps" end
+	installRecipes(goal, recipes)
 	return true
 end
 
@@ -302,8 +502,11 @@ function Codec.decodeBundle(str)
 	local ok, bundle = Ace:Deserialize(serialized)
 	if not ok then return nil, "pack deserialize failed" end
 
-	local sok, serr = checkBundleShape(bundle)
-	if not sok then return nil, serr end
+	local sok, recipesByMember = checkBundleShape(bundle)
+	if not sok then return nil, recipesByMember end
+	for i, member in ipairs(bundle.goals) do
+		installRecipes(member, recipesByMember[i] or nil)
+	end
 
 	return bundle
 end

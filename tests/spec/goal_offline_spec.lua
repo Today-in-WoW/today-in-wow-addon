@@ -29,6 +29,7 @@ local function harness()
 		"goals/offline.lua",
 		"goals/evaluators/lockout.lua", "goals/evaluators/currency.lua",
 		"goals/evaluators/flag.lua", "goals/evaluators/collected.lua",
+		"goals/evaluators/skill.lua",
 	}) do
 		assert(loadfile(f))("TiW", ns)
 	end
@@ -364,5 +365,57 @@ describe("Offline.goalFor — the step argument", function()
 		assert.equal(2, #seen)
 		assert.equal("nil", seen[1])                -- the showif condition runs first
 		assert.equal(goal.steps[1], seen[2])
+	end)
+end)
+
+-- ---------------------------------------------------------------------------
+-- skill — substrate branch (profession leveling D7)
+-- ---------------------------------------------------------------------------
+
+describe("skill evaluator — offline character", function()
+	local TAILORING = 197
+	local function seedSkills(ns, skills)
+		local rec = seed(ns, {})
+		rec.meta.professions = { TAILORING }
+		rec.meta.skills = skills
+		ns.Goals.Store.writeSubstrate(KEY, rec)
+	end
+	local function skillGoal()
+		return { v = 3, kind = "leveling", id = "g:lvl", rev = 1, name = "Tailoring 1-300",
+			scope = "perchar", steps = {},
+			done = { evaluator = "skill", params = { profession = TAILORING, amount = 300 } } }
+	end
+
+	it("answers 143 of 300 from the substrate, with no live API", function()
+		local ns = harness()
+		seedSkills(ns, { [TAILORING] = { rank = 143, max = 150 } })
+		local r = ns.Goals.Registry.get("skill").evaluate({ profession = TAILORING, amount = 300 }, KEY)
+		assert.is_false(r.done)
+		assert.equal(143, r.progress)
+		assert.equal(300, r.max)
+	end)
+
+	it("goalFor carries the goal-level done result for the character", function()
+		local ns = harness()
+		seedSkills(ns, { [TAILORING] = { rank = 143, max = 150 } })
+		local out = ns.Goals.Offline.goalFor(KEY, skillGoal())
+		assert.same({}, out.steps)
+		assert.is_false(out.done.done)
+		assert.equal(143, out.done.progress)
+		assert.equal(300, out.done.max)
+	end)
+
+	it("goalFor has no done result for a goal without done", function()
+		local ns = harness()
+		seed(ns, {})
+		assert.is_nil(ns.Goals.Offline.goalFor(KEY, weeklyFlagGoal()).done)
+	end)
+
+	it("goalFor leaves done nil when its evaluator is unknown", function()
+		local ns = harness()
+		seed(ns, {})
+		local goal = skillGoal()
+		goal.done.evaluator = "from_the_future"
+		assert.is_nil(ns.Goals.Offline.goalFor(KEY, goal).done)
 	end)
 end)

@@ -36,6 +36,25 @@ local dirty = {}            -- set of refs needing re-evaluation
 local results = {}          -- last result table per ref (change detection)
 local timerScheduled = false
 
+-- ---- leveling goals (profession leveling D8) --------------------------------
+-- A leveling goal has no steps. Its `done` ref is an ordinary `skill` ref; on top of
+-- that the engine keeps one "leveling ref" per active leveling goal. The pass re-runs
+-- the plan for a leveling ref only when it is dirty, and keeps the result as the view
+-- model that Engine.levelingView hands out.
+local levelers = {}             -- leveling refs of the ACTIVE leveling goals
+local levelingViews = {}        -- goal id -> view model of the last plan
+-- Events that change a plan input: skill and maximum skill, a learned recipe (also
+-- SPELLS_CHANGED, which tells that the spellbook moved), the bags and the bank (the
+-- `item` evaluator's list), and the character level (an entry's needsLevel).
+-- Event facts: SKILL_LINES_CHANGED (SkillInfoDocumentation, fdid 4637242),
+-- LEARNED_SPELL_IN_SKILL_LINE and SPELLS_CHANGED (SpellBookDocumentation, fdid 4637245),
+-- NEW_RECIPE_LEARNED (TradeSkillUIDocumentation, fdid 4637267), PLAYER_LEVEL_UP
+-- (UnitDocumentation, fdid 4637296).
+local LEVELING_EVENTS = {
+	"SKILL_LINES_CHANGED", "LEARNED_SPELL_IN_SKILL_LINE", "NEW_RECIPE_LEARNED", "SPELLS_CHANGED",
+	"BAG_UPDATE_DELAYED", "BANKFRAME_OPENED", "PLAYERBANKSLOTS_CHANGED", "PLAYER_LEVEL_UP",
+}
+
 -- ---- diagnostics (/tiw engine) ---------------------------------------------
 -- The engine only ever works because an event marked something stale, so a
 -- background drumbeat — passes firing forever while nothing on screen moves —
@@ -79,6 +98,7 @@ local function markAllDirty()
 	for i = 1, #steps do dirty[steps[i]] = true end
 	for i = 1, #doneRefs do dirty[doneRefs[i]] = true end
 	for i = 1, #showRefs do dirty[showRefs[i]] = true end
+	for i = 1, #levelers do dirty[levelers[i]] = true end
 end
 
 -- Two evaluator results are "the same" when nothing the display cares about
@@ -131,25 +151,128 @@ function Engine.rerender()
 	if Engine._render then Engine._render(buildViewModel()) end
 end
 
+-- The leveling view model of one goal (see Engine.levelingView), or nil before the
+-- first pass has planned it.
+function Engine.levelingView(goalId)
+	return levelingViews[goalId]
+end
+
+-- Equality of two plain tables of scalars and tables, for change detection.
+local function sameValue(a, b)
+	if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+	for k, v in pairs(a) do
+		if not sameValue(v, b[k]) then return false end
+	end
+	for k in pairs(b) do
+		if a[k] == nil then return false end
+	end
+	return true
+end
+
+-- A view model that reports why the goal cannot be planned. The rest of the shape is
+-- there so a display can read it without checks.
+local function unreadableView(goal, message, char, complete)
+	return {
+		goalId = goal.id, profession = goal.profession,
+		skill = char and char.skill, max = char and char.max,
+		target = goal.target, complete = complete == true, current = nil,
+		entries = {}, materials = {}, error = message,
+	}
+end
+
+-- The plan joined with the route entries it is about. `missing` sits on the current
+-- entry only; `vendor` is true for an item the goal lists as sold by a vendor.
+local function planView(goal, plan, char, complete)
+	local vendor = {}
+	for _, item in ipairs(goal.vendor or {}) do vendor[tonumber(item)] = true end
+	local entries = {}
+	for _, planned in ipairs(plan.entries) do
+		local routeEntry = goal.route[planned.index]
+		local entry = {
+			index = planned.index, type = routeEntry.type, spell = routeEntry.spell,
+			state = planned.state, crafts = planned.crafts, needsLevel = planned.needsLevel,
+			note = routeEntry.note, label = routeEntry.label, item = routeEntry.item,
+			to = routeEntry.to, cap = routeEntry.cap,   -- craft: skill it runs to; rank: skill cap it trains
+			at = routeEntry.at,                         -- the spot Directions guides to while the entry is current
+		}
+		if planned.index == plan.current then entry.missing = plan.missing end
+		entries[#entries + 1] = entry
+	end
+	local materials = {}
+	for _, m in ipairs(plan.materials) do
+		materials[#materials + 1] = { item = m.item, need = m.need, have = m.have, vendor = vendor[m.item] == true }
+	end
+	return {
+		goalId = goal.id, profession = goal.profession, skill = char.skill, max = char.max,
+		target = goal.target, complete = complete, current = plan.current,
+		entries = entries, materials = materials,
+	}
+end
+
+-- The view of one leveling goal. May raise: planLeveling guards it.
+local function buildView(ref)
+	local goal = ref.goal
+	local doneResult = ref.doneRef and results[ref.doneRef]
+	local complete = doneResult ~= nil and doneResult.done == true
+	local char, bags, bank = ns.Goals.LevelingReader.read(goal)
+	if not char then return unreadableView(goal, bags, nil, complete) end
+	-- normalizeRecipes raises on a malformed recipe; the codec checks the shape at
+	-- install, so this guards a goal that reached the store another way.
+	local ok, plan, message = pcall(ns.Goals.LevelingPlan.plan, goal.route, goal.recipes or {}, char, bags, bank)
+	if not ok then return unreadableView(goal, tostring(plan), char, complete) end
+	if not plan then return unreadableView(goal, message, char, complete) end
+	return planView(goal, plan, char, complete)
+end
+
+-- Plan one leveling goal from the live character. Never raises: a goal that cannot be
+-- planned (a craft with no recipe, malformed recipes, a skill the client will not
+-- tell, a reader or a stored route that raises) gets a view with `error` set, and the
+-- other goals go on. Returns true when the view differs from the last one.
+local function planLeveling(ref)
+	local ok, view = pcall(buildView, ref)
+	if not ok then
+		local doneResult = ref.doneRef and results[ref.doneRef]
+		view = unreadableView(ref.goal, tostring(view), nil, doneResult ~= nil and doneResult.done == true)
+	end
+	local moved = not sameValue(levelingViews[ref.id], view)
+	levelingViews[ref.id] = view
+	return moved
+end
+
 -- The debounced pass: evaluate DIRTY steps only, render iff a result changed.
 local function runPass()
 	local t0 = debugprofilestop and debugprofilestop()
 	local changed, n = false, 0
+	local planRefs   -- made when the pass has a leveling goal to plan
 	for ref in pairs(dirty) do
-		-- Done and show refs carry params directly; step refs read them off
-		-- ref.step. A changed result (a step, a goal-level `done`, or a showif
-		-- condition) forces a render so the presenter sees the flip.
-		local params = ref.params or ref.step.params
-		-- Only a step ref hands its step table on (a waypoint reads step.at);
-		-- done and showif refs have no step of their own to give.
-		local step = (not ref.isDone and not ref.isShow) and ref.step or nil
-		local res = ref.def.evaluate(params, nil, step)
-		if not sameResult(results[ref], res) then changed = true end
-		results[ref] = res
-		n = n + 1
-		if ref.ev then stats.evaluators[ref.ev] = (stats.evaluators[ref.ev] or 0) + 1 end
+		if ref.isLeveling then
+			-- Planned after the loop: its view reads the goal's `done` result, which
+			-- this same pass may be about to refresh.
+			planRefs = planRefs or {}
+			planRefs[#planRefs + 1] = ref
+		else
+			-- Done and show refs carry params directly; step refs read them off
+			-- ref.step. A changed result (a step, a goal-level `done`, or a showif
+			-- condition) forces a render so the presenter sees the flip.
+			local params = ref.params or ref.step.params
+			-- Only a step ref hands its step table on (a waypoint reads step.at);
+			-- done and showif refs have no step of their own to give.
+			local step = (not ref.isDone and not ref.isShow) and ref.step or nil
+			local res = ref.def.evaluate(params, nil, step)
+			if not sameResult(results[ref], res) then changed = true end
+			results[ref] = res
+			n = n + 1
+			if ref.ev then stats.evaluators[ref.ev] = (stats.evaluators[ref.ev] or 0) + 1 end
+		end
 	end
 	dirty = {}
+	if planRefs then
+		for _, ref in ipairs(planRefs) do
+			if planLeveling(ref) then changed = true end
+			n = n + 1
+			stats.evaluators[ref.ev] = (stats.evaluators[ref.ev] or 0) + 1
+		end
+	end
 
 	local ms = t0 and (debugprofilestop() - t0) or 0
 	stats.passes = stats.passes + 1
@@ -186,7 +309,7 @@ end
 local function onEvent(_, event)
 	if event == "PLAYER_ENTERING_WORLD" then
 		markAllDirty()
-		noteEvent(event, #steps + #doneRefs + #showRefs)
+		noteEvent(event, #steps + #doneRefs + #showRefs + #levelers)
 	else
 		local refs = eventMap[event]
 		if refs then
@@ -214,6 +337,16 @@ function Engine.markDirtyFor(evaluatorName)
 	schedulePass()
 end
 
+-- Mark every active leveling goal's plan dirty and arm the debounced pass: for a plan
+-- input no game event announces (the character's record of known recipes changed).
+-- Does nothing without an active leveling goal.
+function Engine.markLevelingDirty()
+	if #levelers == 0 then return end
+	for i = 1, #levelers do dirty[levelers[i]] = true end
+	noteEvent("(Engine.markLevelingDirty)", #levelers)
+	schedulePass()
+end
+
 -- Build the dirty-flag router from the Store's active goals and begin
 -- listening. Safe to call again after activation changes (re-derives the
 -- event union).
@@ -228,17 +361,22 @@ function Engine.Start()
 	steps = {}
 	doneRefs = {}
 	showRefs = {}
+	levelers = {}
+	levelingViews = {}
 	eventMap = {}
 	dirty = {}
 	results = {}
 
-	local function listen(ref, source)
-		for _, ev in ipairs(Registry.eventsFor(source)) do  -- group → union of leaves
+	local function listenTo(ref, events)
+		for _, ev in ipairs(events) do
 			eventMap[ev] = eventMap[ev] or {}
 			local list = eventMap[ev]
 			list[#list + 1] = ref
 			frame:RegisterEvent(ev)
 		end
+	end
+	local function listen(ref, source)
+		listenTo(ref, Registry.eventsFor(source))  -- group → union of leaves
 	end
 
 	for _, rec in ipairs(Store.list()) do
@@ -277,14 +415,21 @@ function Engine.Start()
 			-- Goal-level `done` may use an evaluator no step uses (e.g. a mount
 			-- collected check); register ITS events too so completion refreshes
 			-- live, not just on relog.
+			local dref
 			if goal.done then
 				local ddef = Registry.get(goal.done.evaluator)
 				if ddef then
-					local dref = { id = rec.id, isDone = true, params = goal.done.params, def = ddef,
-					               ev = goal.done.evaluator .. " (done)" }
+					dref = { id = rec.id, isDone = true, params = goal.done.params, def = ddef,
+					         ev = goal.done.evaluator .. " (done)" }
 					doneRefs[#doneRefs + 1] = dref
 					listen(dref, goal.done)
 				end
+			end
+			-- A leveling goal also gets a plan ref (see the leveling block at the top).
+			if goal.kind == "leveling" then
+				local lref = { id = rec.id, goal = goal, isLeveling = true, doneRef = dref, ev = "leveling" }
+				levelers[#levelers + 1] = lref
+				listenTo(lref, LEVELING_EVENTS)
 			end
 		end
 	end
@@ -294,7 +439,7 @@ function Engine.Start()
 	-- on every activation change, not just login).
 	frame:RegisterEvent("PLAYER_ENTERING_WORLD")
 	markAllDirty()
-	noteEvent("(Engine.Start)", #steps + #doneRefs + #showRefs)
+	noteEvent("(Engine.Start)", #steps + #doneRefs + #showRefs + #levelers)
 	schedulePass()
 end
 

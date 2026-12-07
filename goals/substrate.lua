@@ -20,6 +20,8 @@ local _, ns = ...
 --   QUEST_ACCEPTED / QUEST_REMOVED /  -> questsActive/questsReady re-scan,
 --     UNIT_QUEST_LOG_CHANGED / turn-in    debounced
 --   WEEKLY_REWARDS_UPDATE             -> vault section re-scan, debounced
+--   SKILL_LINES_CHANGED               -> meta.professions / meta.skills re-scan, debounced
+--                                        (every skill-up and every learn or unlearn)
 --   BAG_UPDATE_DELAYED                -> inventory.bags re-scan, debounced
 --                                        (and inventory.bank too while the bank is open)
 --   BANKFRAME_OPENED                  -> inventory.bank re-scan (bank is readable only
@@ -134,20 +136,43 @@ local function scanQuests()
 	return table.concat(C_QuestLog.GetAllCompletedQuestIDs() or {}, ",")
 end
 
--- Known professions' skill-line IDs (sorted), for `require.profession` on alts.
--- skillLine is the 7th return of GetProfessionInfo; empty list when unavailable.
+-- Known professions: the sorted skill-line IDs (for `require.profession` on alts)
+-- and each line's skill, { [skillLine] = { rank, max } } (for the `skill`
+-- evaluator on alts). Read from GetProfessions -> GetProfessionInfo(index), which
+-- returns name, texture, rank, maxRank, numSpells, spellOffset, skillLine, ...
+-- (the Forever client's own profession book reads it this way: Camelot
+-- Blizzard_ProfessionsBook.lua, fdid 7580731, build 1.60.1.71309). rank is the
+-- base skill without gear or buff modifiers. Both are empty when the API is
+-- unavailable; nil from a live read means "cannot tell", see liveSkill.
 local function scanProfessions()
-	local out = {}
-	if not GetProfessions or not GetProfessionInfo then return out end
+	local ids, skills = {}, {}
+	if not GetProfessions or not GetProfessionInfo then return ids, skills end
 	local function add(idx)
 		if not idx then return end
-		local skillLine = select(7, GetProfessionInfo(idx))
-		if skillLine then out[#out + 1] = skillLine end
+		local _, _, rank, maxRank, _, _, skillLine = GetProfessionInfo(idx)
+		if skillLine then
+			ids[#ids + 1] = skillLine
+			skills[skillLine] = { rank = tonumber(rank) or 0, max = tonumber(maxRank) or 0 }
+		end
 	end
 	local p1, p2, arch, fish, cook = GetProfessions()
 	add(p1); add(p2); add(arch); add(fish); add(cook)
-	table.sort(out)
-	return out
+	table.sort(ids)
+	return ids, skills
+end
+
+-- scanProfessions, except that an empty read keeps the last capture's skills. The client
+-- answers GetProfessions with nothing while it loads; taking that as "no professions" would
+-- wipe every skill the `skill` evaluator reads for this character. meta.professions is not
+-- kept: it follows the read as it always did, so `require.profession` on an alt sees a
+-- dropped profession. (A character that drops its last profession keeps its old skills
+-- until the next relog's full read finds others.)
+local function scanProfessionsKeeping(meta)
+	local ids, skills = scanProfessions()
+	if #ids == 0 and meta and type(meta.skills) == "table" and next(meta.skills) ~= nil then
+		return ids, meta.skills
+	end
+	return ids, skills
 end
 
 -- In-log (accepted) quest IDs, and the turn-in-ready subset, each comma-joined.
@@ -249,10 +274,11 @@ function Substrate.capture()
 	local now = GetServerTime()
 	local active, ready = scanActiveQuests()
 	local previous = Store.getSubstrate(key)
+	local professions, skills = scanProfessionsKeeping(previous and previous.meta)
 	Store.writeSubstrate(key, {
 		seen         = now,
 		meta         = { level = UnitLevel("player"), class = select(2, UnitClass("player")),
-		                 professions = scanProfessions() },
+		                 professions = professions, skills = skills },
 		lockouts     = scanLockouts(now),
 		currencies   = scanCurrencies(),
 		quests       = scanQuests(),
@@ -273,6 +299,16 @@ function Substrate.captureLockouts()
 	local rec = Store.getSubstrate(key)
 	if not rec then return end
 	rec.lockouts = scanLockouts(GetServerTime())
+	Store.writeSubstrate(key, rec)
+end
+
+-- meta.professions and meta.skills: rebuild just those two, leave the rest of meta.
+function Substrate.captureProfessions()
+	local key = Substrate.charKey()
+	local rec = Store.getSubstrate(key)
+	if not rec then return end
+	rec.meta = rec.meta or {}
+	rec.meta.professions, rec.meta.skills = scanProfessionsKeeping(rec.meta)
 	Store.writeSubstrate(key, rec)
 end
 
@@ -340,6 +376,27 @@ function Substrate.get(charKey)
 	return Store.getSubstrate(charKey)
 end
 
+-- Skill of one skill line: rank, max. charKey nil reads the live client, else the
+-- character's substrate (meta.skills). A character that does not have the
+-- profession reads 0, 0. nil means "cannot tell": no profession API on the
+-- live client, no substrate for charKey, or a snapshot taken before skills were
+-- recorded (an old record must not read as skill 0).
+function Substrate.skillFor(charKey, skillLine)
+	if charKey == nil then
+		if not (GetProfessions and GetProfessionInfo) then return nil end
+		local _, skills = scanProfessions()
+		local entry = skills[skillLine]
+		if not entry then return 0, 0 end
+		return entry.rank, entry.max
+	end
+	local rec = Store.getSubstrate(charKey)
+	local skills = rec and rec.meta and rec.meta.skills
+	if type(skills) ~= "table" then return nil end
+	local entry = skills[skillLine]
+	if not entry then return 0, 0 end
+	return entry.rank or 0, entry.max or 0
+end
+
 -- The quests string parsed into a set { [id] = true }, lazily, cached per
 -- charKey; the cache busts when capture()/noteQuestTurnedIn touch the record.
 -- nil when there is no substrate for charKey.
@@ -393,7 +450,7 @@ local f = CreateFrame("Frame")
 for _, ev in ipairs({
 	"PLAYER_LOGIN", "UPDATE_INSTANCE_INFO", "BOSS_KILL", "CURRENCY_DISPLAY_UPDATE",
 	"QUEST_TURNED_IN", "QUEST_ACCEPTED", "QUEST_REMOVED", "UNIT_QUEST_LOG_CHANGED",
-	"WEEKLY_REWARDS_UPDATE",
+	"WEEKLY_REWARDS_UPDATE", "SKILL_LINES_CHANGED",
 }) do
 	f:RegisterEvent(ev)
 end
@@ -410,6 +467,8 @@ f:SetScript("OnEvent", function(_, event, arg1)
 		Substrate.captureLockouts()
 	elseif event == "CURRENCY_DISPLAY_UPDATE" then
 		debounce("currency", Substrate.captureCurrencies)
+	elseif event == "SKILL_LINES_CHANGED" then
+		debounce("skills", Substrate.captureProfessions)
 	elseif event == "WEEKLY_REWARDS_UPDATE" then
 		debounce("vault", Substrate.captureVault)
 	elseif event == "BAG_UPDATE_DELAYED" then

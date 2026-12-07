@@ -32,6 +32,9 @@ read_globals = {
 	"C_SuperTrack", "UiMapPoint", "CreateVector2D", "UnitPosition",   -- goals/directions_adapter.lua: marker, world position, player position
 	"TomTom",                                  -- goals/directions_adapter.lua: optional arrow addon, checked per call
 	"C_Container",                             -- goals/substrate.lua: bag and bank inventory scan
+	"C_SpellBook", "IsPlayerSpell",            -- goals/leveling_reader.lua: is a recipe spell known
+	"UnitCastingInfo",                         -- goals/leveling_craft.lua: is a cast going
+	"GetNumTrainerServices", "GetTrainerServiceInfo", "BuyTrainerService",   -- goals/leveling_craft.lua: Learn at a trainer
 	"GetItemCount",                            -- goals/evaluators/item.lua: fallback when C_Item.GetItemCount is missing
 	"GetNumLootItems", "GetLootSlotType", "GetLootSlotLink", "GetLootSlotInfo", "GetLootSourceInfo",
 	"C_PartyInfo", "C_Loot", "IsInInstance",    -- encounter/loot collectors: loot method + legacy-loot + instance check
