@@ -506,6 +506,31 @@ describe("goal codec v3 leveling goals", function()
 		refused(function(g) g.recipes["abc"] = g.recipes["2387"] end, "leveling goal recipes are malformed")
 	end)
 
+	it("refuses skill numbers over 1000, so a pasted string cannot make the plan loop for ever", function()
+		refused(function(g) g.route[3].to = 2000000000; g.recipes["2387"].grey = 2000000001 end,
+			"route[3] to must be at most 1000")
+		refused(function(g) g.target = 1001; g.done.params.amount = 1001 end, "leveling goal target must be at most 1000")
+		refused(function(g) g.recipes["2387"].grey = 1001 end, "leveling goal recipes are malformed")
+		refused(function(g) g.recipes["2387"].grey = "2000000001" end, "leveling goal recipes are malformed")
+		refused(function(g) g.recipes["2387"].yellow = -1 end, "leveling goal recipes are malformed")
+		refused(function(g) g.route[4].to = 301 end, "route[4] to must be at most the goal target (300)")
+	end)
+
+	it("accepts skill numbers at the bound", function()
+		local Codec = loadCodec()
+		local g = levelingGoal()
+		g.target, g.done.params.amount = 1000, 1000
+		g.route[4].to = 1000
+		g.recipes["2389"].grey = 1000
+		g.recipes["2389"].yellow = 0
+		assert.is_true(Codec.validateGoal(g))
+	end)
+
+	it("refuses a recipe that makes less than one item", function()
+		refused(function(g) g.recipes["2387"].n = 0 end, "leveling goal recipes are malformed")
+		refused(function(g) g.recipes["2387"].n = "0" end, "leveling goal recipes are malformed")
+	end)
+
 	it("refuses a route over 200 entries (criterion 30)", function()
 		local g = levelingGoal()
 		g.route = {}

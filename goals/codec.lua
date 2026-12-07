@@ -158,6 +158,7 @@ end
 local MAX_ROUTE_ENTRIES = 200
 local MAX_NOTE          = 300
 local MAX_LABEL         = 120
+local MAX_SKILL         = 1000   -- no profession skill goes higher; the plan loops once per point
 local RANK_CAPS = { [75] = true, [150] = true, [225] = true, [300] = true }
 local COMMON_KEYS = { type = true, note = true, faction = true, level = true, at = true, label = true }
 local TYPE_KEYS = {
@@ -207,6 +208,7 @@ local function checkLevelingEntry(i, entry)
 		return nil, where .. " cap must be 75, 150, 225 or 300"
 	end
 	if kind == "craft" and not positiveInt(entry.to) then return nil, where .. " to must be a positive integer" end
+	if kind == "craft" and entry.to > MAX_SKILL then return nil, where .. " to must be at most " .. MAX_SKILL end
 	if entry.item ~= nil and not positiveInt(entry.item) then return nil, where .. " item must be a positive integer" end
 	if entry.faction ~= nil and entry.faction ~= "A" and entry.faction ~= "H" then
 		return nil, where .. " faction must be 'A' or 'H'"
@@ -228,7 +230,7 @@ local function checkLevelingEntry(i, entry)
 	return true
 end
 
-local function checkLevelingRoute(route)
+local function checkLevelingRoute(route, target)
 	if not isList(route) then return nil, "leveling goal route must be a list" end
 	if #route == 0 then return nil, "leveling goal route needs at least one entry" end
 	if #route > MAX_ROUTE_ENTRIES then return nil, "route has too many entries" end
@@ -243,6 +245,9 @@ local function checkLevelingRoute(route)
 			if previousTo and entry.to <= previousTo then
 				return nil, "route[" .. i .. "] to must be above the previous craft entry's to (" .. previousTo .. ")"
 			end
+			if entry.to > target then
+				return nil, "route[" .. i .. "] to must be at most the goal target (" .. target .. ")"
+			end
 			previousTo = entry.to
 		end
 	end
@@ -255,11 +260,17 @@ local function numeric(v)
 	return isInt(v)
 end
 
--- Every field LevelingPlan.normalizeRecipes reads is present and numeric, so it cannot raise.
+-- Every field LevelingPlan.normalizeRecipes reads is present and numeric, so it cannot raise;
+-- `n` is at least 1 and yellow and grey lie in 0..MAX_SKILL.
 local function recipesWellFormed(recipes)
 	for spell, r in pairs(recipes) do
 		if not numeric(spell) or type(r) ~= "table" then return false end
 		if not (numeric(r.out) and numeric(r.n) and numeric(r.yellow) and numeric(r.grey)) then return false end
+		if tonumber(r.n) < 1 then return false end
+		for _, v in ipairs({ r.yellow, r.grey }) do
+			local n = tonumber(v)
+			if n < 0 or n > MAX_SKILL then return false end
+		end
 		if not isList(r.reagents) then return false end
 		for k = 1, #r.reagents do
 			local pair = r.reagents[k]
@@ -278,6 +289,7 @@ local function checkLeveling(goal)
 	local profession, target = goal.profession, goal.target
 	if not positiveInt(profession) then return nil, "leveling goal profession must be a positive integer" end
 	if not positiveInt(target) then return nil, "leveling goal target must be a positive integer" end
+	if target > MAX_SKILL then return nil, "leveling goal target must be at most " .. MAX_SKILL end
 	local done = goal.done
 	local params = type(done) == "table" and done.params
 	local doneOk = type(done) == "table" and done.evaluator == "skill" and type(params) == "table"
@@ -297,7 +309,7 @@ local function checkLeveling(goal)
 		end
 		if not vendorOk then return nil, "leveling goal vendor must be a list of item ids" end
 	end
-	local rok, rerr = checkLevelingRoute(goal.route)
+	local rok, rerr = checkLevelingRoute(goal.route, target)
 	if not rok then return nil, rerr end
 	if goal.recipes == nil then return true end
 	if type(goal.recipes) ~= "table" then return nil, "leveling goal recipes must be a table" end
