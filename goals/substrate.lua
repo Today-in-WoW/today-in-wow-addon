@@ -161,14 +161,16 @@ local function scanProfessions()
 	return ids, skills
 end
 
--- scanProfessions, except that an empty read keeps what the last capture knew. The client
+-- scanProfessions, except that an empty read keeps the last capture's skills. The client
 -- answers GetProfessions with nothing while it loads; taking that as "no professions" would
--- wipe every skill the `skill` evaluator reads for this character. (A character that drops
--- its last profession keeps the old record until the next relog's full read finds others.)
+-- wipe every skill the `skill` evaluator reads for this character. meta.professions is not
+-- kept: it follows the read as it always did, so `require.profession` on an alt sees a
+-- dropped profession. (A character that drops its last profession keeps its old skills
+-- until the next relog's full read finds others.)
 local function scanProfessionsKeeping(meta)
 	local ids, skills = scanProfessions()
-	if #ids == 0 and meta and type(meta.professions) == "table" and #meta.professions > 0 then
-		return meta.professions, meta.skills or {}
+	if #ids == 0 and meta and type(meta.skills) == "table" and next(meta.skills) ~= nil then
+		return ids, meta.skills
 	end
 	return ids, skills
 end
