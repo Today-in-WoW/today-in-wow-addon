@@ -23,6 +23,7 @@ local VECTORS_PATH = "../TodayInWoW/tiw-backend/tests/fixtures/goal_vectors.json
 local function loadCodec()
 	local ns = {}
 	assert(loadfile("goals/codec.lua"))("TiW", ns)
+	assert(loadfile("goals/leveling_plan.lua"))("TiW", ns)   -- v3 install normalizes recipe keys through it
 	return ns.Goals.Codec
 end
 
@@ -46,6 +47,17 @@ local function strip(goal)
 	return out
 end
 
+-- A leveling goal installs with numeric recipe keys; every other goal round-trips as is.
+local function installed(goal)
+	if goal.kind == nil or goal.recipes == nil then return goal end
+	local ns = {}
+	assert(loadfile("goals/leveling_plan.lua"))("TiW", ns)
+	local out = {}
+	for k, v in pairs(goal) do out[k] = v end
+	out.recipes = ns.Goals.LevelingPlan.normalizeRecipes(goal.recipes)
+	return out
+end
+
 local vectors, why = loadVectors()
 
 if not vectors then
@@ -64,7 +76,7 @@ describe("goal codec <-> backend parity (shared vectors)", function()
 		it("accepts valid goal: " .. tostring(goal._ or g.id), function()
 			local str, err = Codec.encode(g)
 			assert.is_string(str, tostring(err))
-			assert.same(g, (Codec.decode(str)))
+			assert.same(installed(g), (Codec.decode(str)))
 		end)
 	end
 
@@ -86,13 +98,17 @@ describe("goal pack bundle codec (Phase 3 §5)", function()
 	local Codec = loadCodec()
 
 	it("round-trips a bundle of the valid goals", function()
-		local goals = {}
-		for _, goal in ipairs(vectors.valid) do goals[#goals + 1] = strip(goal) end
+		local goals, expectedGoals = {}, {}
+		for _, goal in ipairs(vectors.valid) do
+			goals[#goals + 1] = strip(goal)
+			expectedGoals[#expectedGoals + 1] = installed(strip(goal))
+		end
 		local bundle = { v = 1, id = "pack:test", rev = 2, name = "Test Pack", goals = goals }
 		local str, err = Codec.encodeBundle(bundle)
 		assert.is_string(str, tostring(err))
 		assert.is_truthy(str:find("^!TIWGP:1!"))
-		assert.same(bundle, (Codec.decodeBundle(str)))
+		local expected = { v = 1, id = "pack:test", rev = 2, name = "Test Pack", goals = expectedGoals }
+		assert.same(expected, (Codec.decodeBundle(str)))
 	end)
 
 	it("rejects a bundle with no goals", function()

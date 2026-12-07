@@ -1922,8 +1922,12 @@ local function buildImport()
 			return nil
 		end
 		f.pending = { kind = "goal", goal = goal }
+		-- A leveling goal has no steps; it counts route entries.
+		local count, noun = #goal.steps, "step"
+		if goal.kind == "leveling" then count, noun = #goal.route, "route entry" end
+		if count ~= 1 then noun = goal.kind == "leveling" and "route entries" or "steps" end
 		f.status:SetText("|cff40ff40Goal: " .. tostring(goal.name)
-			.. BULLET .. #goal.steps .. " step" .. (#goal.steps == 1 and "" or "s") .. "|r")
+			.. BULLET .. count .. " " .. noun .. "|r")
 		return f.pending
 	end
 
