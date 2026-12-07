@@ -36,7 +36,8 @@ local function harness(cfg)
 		"goals/offline.lua", "goals/season.lua", "goals/presenter.lua",
 		"goals/evaluators/lockout.lua", "goals/evaluators/currency.lua",
 		"goals/evaluators/flag.lua", "goals/evaluators/collected.lua",
-		"goals/evaluators/skill.lua", "goals/ui_matrix.lua",
+		"goals/evaluators/skill.lua", "goals/evaluators/group.lua", "goals/evaluators/waypoint.lua",
+		"goals/ui_matrix.lua",
 	}) do
 		assert(loadfile(f))("TiW", ns)
 	end
@@ -1002,6 +1003,75 @@ describe("Presenter.goalEntryFor", function()
 		assert.is_nil(ns.Goals.Presenter.goalEntryFor({
 			row("g:crests", 1, "Cap", { done = false }),
 		}, "g:two"))
+	end)
+end)
+
+-- ===========================================================================
+-- Criterion 26: a goal without `kind` behaves as before the leveling feature.
+-- The goal-level `done` of such a goal is the LIVE answer on every column, and
+-- it adds no progress / partial state to a cell that has no counting step.
+-- ===========================================================================
+
+describe("goals without kind keep their cells (criterion 26)", function()
+	local QUEST = 777
+	local function liveQuests(flagged)
+		_G.C_QuestLog = { IsQuestFlaggedCompleted = function(q) return flagged[q] == true end }
+	end
+	local function gFlagDone()   -- perchar, goal-level done = a quest flag, one counting step
+		return { v = 1, id = "g:weekly", rev = 1, name = "Weekly", scope = "perchar",
+			done = { evaluator = "flag", params = { quest = QUEST } },
+			steps = { { label = "Kill", evaluator = "lockout",
+			            params = { instance = 631, difficulty = 6, encounter = 12 } } } }
+	end
+	local function gWaypointGroupDone()   -- steps are waypoints only (they never count)
+		return { v = 2, id = "g:travel", rev = 1, name = "Travel", scope = "perchar",
+			done = { evaluator = "group", params = { need = 2, of = {
+				{ evaluator = "flag", params = { quest = QUEST } },
+				{ evaluator = "flag", params = { quest = 888 } } } } },
+			steps = { { label = "Go", evaluator = "waypoint", params = {},
+			            at = { map = 1, x = 0.5, y = 0.5 } } } }
+	end
+	after_each(function() _G.C_QuestLog = nil end)
+
+	it("an alt's cell takes the live goal-level done: done 1/1", function()
+		local ns = harness()
+		liveQuests({ [QUEST] = true })
+		ns.Goals.Store.install(gFlagDone())
+		seedAlt(ns, "Alt-Realm")
+		local cell = ns.Goals.Presenter.matrix({}).goals[1].cells["Alt-Realm"]
+		assert.equal("done", cell.state)
+		assert.equal(1, cell.done)
+		assert.equal(1, cell.total)
+	end)
+
+	it("goalChars gives the alt the live goal-level done as well", function()
+		local ns = harness()
+		liveQuests({ [QUEST] = true })
+		ns.Goals.Store.install(gFlagDone())
+		seedAlt(ns, "Alt-Realm")
+		local alt
+		for _, c in ipairs(ns.Goals.Presenter.goalChars({}, "g:weekly")) do
+			if c.key == "Alt-Realm" then alt = c end
+		end
+		assert.equal("done", alt.state)
+		assert.equal(1, alt.done)
+	end)
+
+	it("a goal of waypoints with a group done stays todo on the current character", function()
+		local ns = harness()
+		liveQuests({ [QUEST] = true })   -- the group is 1 of 2: progress, but no counting step
+		ns.Goals.Store.install(gWaypointGroupDone())
+		local cell = ns.Goals.Presenter.matrix({}).goals[1].cells[ME]
+		assert.equal("todo", cell.state)
+		assert.is_nil(cell.progress)
+		assert.is_nil(cell.max)
+	end)
+
+	it("an alt does not evaluate the goal-level done for itself", function()
+		local ns = harness()
+		ns.Goals.Store.install(gFlagDone())
+		seedAlt(ns, "Alt-Realm")
+		assert.is_nil(ns.Goals.Offline.goalFor("Alt-Realm", ns.Goals.Store.get("g:weekly").goal).done)
 	end)
 end)
 

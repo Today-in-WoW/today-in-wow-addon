@@ -91,7 +91,7 @@ end
 -- or it reads stale.
 local function goalLevelDone(goal)
 	local r = goalLevelResult(goal)
-	return r ~= nil and r.done == true
+	return r ~= nil and r.done == true, r
 end
 
 -- Does step `index` of `goal` weigh on the goal's aggregate? Not when its
@@ -155,11 +155,12 @@ local function aggregate(results, eligible, goalDone)
 	return agg
 end
 
--- A goal with no counting step (a leveling goal has none) has nothing to count
--- in its cell, so the goal-level `done` result is the number worth showing:
--- progress / max (143 / 300), `partial` once it has started and `stale` when the
--- skill cannot be read. A goal with counting steps keeps its step counts.
-local function withDoneProgress(agg, r)
+-- A leveling goal has no counting step, so nothing to count in its cell: the
+-- goal-level `done` result is the number worth showing: progress / max (143 / 300),
+-- `partial` once it has started and `stale` when the skill cannot be read. A goal
+-- without `kind` keeps the cell its steps give it, whatever its `done` reports.
+local function withDoneProgress(goal, agg, r)
+	if goal.kind ~= "leveling" then return agg end
 	if agg.total ~= 0 or not r or agg.state == "done" or agg.state == "ineligible" then return agg end
 	if r.progress ~= nil and r.max ~= nil then
 		agg.progress, agg.max = r.progress, r.max
@@ -235,12 +236,15 @@ local function currentEligible(goal)
 end
 
 -- An offline character's aggregate for one goal (`g` = Offline.goalFor's row).
--- Goal-level `done` is that character's own answer (goalFor evaluates it with
--- charKey), so a per-character `done` such as a profession skill does not inherit
--- the live character's. An evaluator that ignores charKey answers the same for both.
-local function offlineAggregate(goal, g)
+-- A leveling goal's `done` is that character's own answer (goalFor evaluates it
+-- with charKey), so a profession skill does not inherit the live character's.
+-- Any other goal takes the live goal-level `done` (`goalDone`) on every column.
+local function offlineAggregate(goal, g, goalDone)
+	if goal.kind ~= "leveling" then
+		return aggregate(effectiveResults(goal.id, g.steps), g.eligible, goalDone)
+	end
 	local r = g.done
-	return withDoneProgress(
+	return withDoneProgress(goal,
 		aggregate(effectiveResults(goal.id, g.steps), g.eligible, r ~= nil and r.done == true), r)
 end
 
@@ -249,10 +253,12 @@ end
 -- Goal-level done completes the goal "regardless of per-character step state"
 -- (§2): when true, steps render struck (result forced done) so a done goal isn't
 -- an active checklist under a 1/1 header. nextAlt is added by the caller.
-local function goalEntry(goal, rows, goalDone)
+local function goalEntry(goal, rows, goalDone, doneResult)
 	local agg = aggregate(effectiveResults(goal.id, rows), currentEligible(goal), goalDone)
 	-- A leveling goal has no steps: its count is the skill (143 / 300), as in the matrix.
-	if goal.kind == "leveling" then agg = withDoneProgress(agg, goalLevelResult(goal)) end
+	if goal.kind == "leveling" then
+		agg = withDoneProgress(goal, agg, doneResult or goalLevelResult(goal))
+	end
 	local ignored = ns.Goals.Store.ignoredSet(goal.id)
 	local steps = {}
 	for i = 1, #(rows or {}) do
@@ -530,8 +536,8 @@ function Presenter.pinned(flatVM)
 		-- its rotation isn't up, there is nothing actionable to show.
 		if rec.state.active and inSeason(rec.goal) and not allHidden(byId[rec.goal.id]) then
 			local goal = rec.goal
-			local goalDone = goalLevelDone(goal)
-			local entry = goalEntry(goal, byId[goal.id], goalDone)
+			local goalDone, doneResult = goalLevelDone(goal)
+			local entry = goalEntry(goal, byId[goal.id], goalDone, doneResult)
 			withLeveling(entry, rec, "pinned")
 			-- A leveling goal shows its header and current entry only: no alt hint.
 			if goal.kind ~= "leveling" then
@@ -637,10 +643,10 @@ function Presenter.matrix(flatVM)
 	local goals = {}
 	for _, rec in ipairs(active) do
 		local goal = rec.goal
-		local goalDone = goalLevelDone(goal)
+		local goalDone, doneResult = goalLevelDone(goal)
 		local currentInactive = allHidden(byId[goal.id])
-		local currentCell = currentInactive and { state = "inactive" } or withDoneProgress(aggregate(
-			effectiveResults(goal.id, byId[goal.id]), currentEligible(goal), goalDone), goalLevelResult(goal))
+		local currentCell = currentInactive and { state = "inactive" } or withDoneProgress(goal, aggregate(
+			effectiveResults(goal.id, byId[goal.id]), currentEligible(goal), goalDone), doneResult)
 
 		local cells, anyActive, anyInactive = {}, false, false
 		for _, col in ipairs(chars) do
@@ -664,7 +670,7 @@ function Presenter.matrix(flatVM)
 				elseif allHidden(g.steps) then
 					cells[key] = { state = "inactive" }
 				else
-					cells[key] = offlineAggregate(goal, g)
+					cells[key] = offlineAggregate(goal, g, goalDone)
 				end
 			end
 			local s = cells[key].state
@@ -742,7 +748,7 @@ function Presenter.goalChars(flatVM, goalId)
 			elseif allHidden(g.steps) then
 				cell = { state = "inactive" }
 			else
-				cell = offlineAggregate(goal, g)
+				cell = offlineAggregate(goal, g, goalDone)
 			end
 		end
 		local class
