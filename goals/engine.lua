@@ -244,18 +244,23 @@ function Engine.Start()
 	for _, rec in ipairs(Store.list()) do
 		if rec.state.active then
 			local goal = rec.goal
+			-- §4: a step the addon cannot interpret (unknown evaluator, params or showif
+			-- that fail validate) gets no ref and is never evaluated. Read from the
+			-- registry, not state.unsupported: that list is written at install and can
+			-- lag an addon upgrade.
+			local unsupported = {}
+			for _, i in ipairs(Registry.unsupportedSteps(goal)) do unsupported[i] = true end
 			for i = 1, #goal.steps do
 				local step = goal.steps[i]
 				local def = Registry.get(step.evaluator)
-				if def then
+				if def and not unsupported[i] then
 					local ref = { id = rec.id, index = i, step = step, def = def,
 					              ev = step.evaluator }   -- diagnostics only
 					steps[#steps + 1] = ref
 					listen(ref, step)
 					-- §3a showif: a second ref on the CONDITION's evaluator + events,
-					-- so a visibility flip re-renders like any result change. Unknown
-					-- showif evaluator → no ref → the step stays visible (the install
-					-- already marked it unsupported; never guess hidden).
+					-- so a visibility flip re-renders like any result change. A showif that
+					-- fails validate never reaches here: it makes the whole step unsupported.
 					if step.showif then
 						local sdef = Registry.get(step.showif.evaluator)
 						if sdef then
