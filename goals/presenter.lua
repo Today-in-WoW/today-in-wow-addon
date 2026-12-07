@@ -434,15 +434,18 @@ end
 
 -- The last view the engine gave, per goal. The engine has no view for about a
 -- debounce after every activation change; the panel keeps what it drew until the
--- next plan arrives. An inactive goal has no plan to keep.
-local lastLevelingView = {}
+-- next plan arrives. An inactive goal has no plan to keep. The kept view belongs to the
+-- goal table it was planned from: an update or a reinstall installs a new table, so an
+-- edited route never shows its old view.
+local lastLevelingView = {}   -- goal id -> { goal = goal table, vm = view }
 
 local function levelingViewFor(rec)
 	local id = rec.goal.id
 	local Engine = ns.Goals.Engine
 	local vm = Engine and Engine.levelingView and Engine.levelingView(id)
-	if vm then lastLevelingView[id] = vm; return vm end
-	return rec.state.active and lastLevelingView[id] or nil
+	if vm then lastLevelingView[id] = { goal = rec.goal, vm = vm }; return vm end
+	local kept = lastLevelingView[id]
+	return rec.state.active and kept and kept.goal == rec.goal and kept.vm or nil
 end
 
 -- Hang the surface's leveling content on a goal entry (nothing for a goal without kind).
@@ -452,7 +455,9 @@ local function withLeveling(entry, rec, surface)
 	if goal.kind ~= "leveling" then return entry end
 	local vm = levelingViewFor(rec)
 	if not vm then
-		entry.leveling = { header = { name = goal.name, target = goal.target }, notPlanned = true }
+		-- An inactive goal is never planned: it says how to get a route, not that one is coming.
+		entry.leveling = { header = { name = goal.name, target = goal.target }, notPlanned = true,
+		                   inactive = not rec.state.active }
 	elseif surface == "pinned" then
 		entry.leveling = Presenter.levelingPinned(vm)
 	else

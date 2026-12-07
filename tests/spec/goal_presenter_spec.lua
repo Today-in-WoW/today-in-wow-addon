@@ -1616,6 +1616,41 @@ describe("leveling goal display", function()
 			assert.is_table(vmOf(ns))
 		end)
 
+		it("an inactive goal has no plan coming: the entry says it is inactive", function()
+			local ns, mock = lvHarness()
+			start(ns, mock)
+			ns.Goals.Store.setActive(ID, false)
+			ns.Goals.Engine.Start()
+			mock.advance(1)
+			local g = ns.Goals.Presenter.library({}).pinned[1]
+			assert.is_true(g.leveling.notPlanned)
+			assert.is_true(g.leveling.inactive)
+		end)
+
+		it("an active goal waiting for its first plan is not marked inactive", function()
+			local ns = lvHarness()
+			assert.equal("installed", ns.Goals.Store.install(levelingGoal()))
+			ns.Goals.Store.setPinned(ID, true)
+			assert.is_false(ns.Goals.Presenter.pinned({}).goals[1].leveling.inactive)
+		end)
+
+		it("an edited route never shows the old route while its new plan is pending", function()
+			local ns, mock = lvHarness()
+			start(ns, mock)
+			assert.equal(5, #ns.Goals.Presenter.library({}).pinned[1].leveling.entries)
+			local edited = levelingGoal()
+			edited.rev = 2
+			edited.route = { { type = "craft", spell = 2387, to = 40 } }
+			assert.equal("updated", ns.Goals.Store.install(edited))
+			ns.Goals.Engine.Start()          -- clears the views; the new plan comes after the debounce
+			assert.is_nil(vmOf(ns))
+			local g = ns.Goals.Presenter.library({}).pinned[1]
+			assert.is_true(g.leveling.notPlanned)
+			assert.is_nil(g.leveling.entries)
+			mock.advance(1)
+			assert.equal(1, #ns.Goals.Presenter.library({}).pinned[1].leveling.entries)
+		end)
+
 		it("before any plan exists the entry says so and holds the header from the goal", function()
 			local ns = lvHarness()
 			assert.equal("installed", ns.Goals.Store.install(levelingGoal()))

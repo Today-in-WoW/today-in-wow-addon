@@ -989,7 +989,8 @@ local function levelingRowSpecs(lv)
 		return { { text = "Cannot plan this route: " .. tostring(lv.error), color = AMBER } }
 	end
 	if lv.notPlanned then
-		return { { text = "Planning the route...", color = SUBTLE } }
+		return { { text = lv.inactive and "Turn this goal on to see its route." or "Planning the route...",
+			color = SUBTLE } }
 	end
 	local specs = {}
 	specs[#specs + 1] = { text = "Skill " .. tostring(lv.header.skill or "?") .. " / " .. tostring(lv.header.target),
