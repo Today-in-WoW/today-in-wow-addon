@@ -36,6 +36,7 @@ local function harness(cfg)
 		"goals/offline.lua", "goals/season.lua", "goals/presenter.lua",
 		"goals/evaluators/lockout.lua", "goals/evaluators/currency.lua",
 		"goals/evaluators/flag.lua", "goals/evaluators/collected.lua",
+		"goals/evaluators/skill.lua", "goals/ui_matrix.lua",
 	}) do
 		assert(loadfile(f))("TiW", ns)
 	end
@@ -1001,5 +1002,86 @@ describe("Presenter.goalEntryFor", function()
 		assert.is_nil(ns.Goals.Presenter.goalEntryFor({
 			row("g:crests", 1, "Cap", { done = false }),
 		}, "g:two"))
+	end)
+end)
+
+-- ===========================================================================
+-- Presenter.matrix — a goal with no steps and a skill `done` (a leveling goal)
+-- ===========================================================================
+
+describe("Presenter.matrix — skill progress of a goal with no steps", function()
+	local TAILORING = 197
+	local function gLeveling()
+		return { v = 3, kind = "leveling", id = "g:lvl", rev = 1, name = "Tailoring 1-300",
+			scope = "perchar", steps = {},
+			done = { evaluator = "skill", params = { profession = TAILORING, amount = 300 } } }
+	end
+	local function seedSkill(ns, key, skills)
+		ns.Goals.Store.writeSubstrate(key, {
+			seen = NOW - 100,
+			meta = { level = 60, class = "MAGE", professions = { TAILORING }, skills = skills },
+			lockouts = {}, currencies = {}, quests = "",
+		})
+	end
+	local function liveSkill(rank, max)
+		_G.GetProfessions = function() return 1 end
+		_G.GetProfessionInfo = function() return "Tailoring", nil, rank, max, 0, 0, TAILORING end
+	end
+	after_each(function() _G.GetProfessions = nil; _G.GetProfessionInfo = nil end)
+
+	it("an offline character shows its skill: 143 / 300", function()
+		local ns = harness()
+		ns.Goals.Store.install(gLeveling())
+		seedSkill(ns, "Aaa-Realm", { [TAILORING] = { rank = 143, max = 150 } })
+		local cell = ns.Goals.Presenter.matrix({}).goals[1].cells["Aaa-Realm"]
+		assert.equal("partial", cell.state)
+		assert.equal(143, cell.progress)
+		assert.equal(300, cell.max)
+		assert.truthy(ns.Goals.UIMatrix.cellText(cell):find("143 / 300", 1, true))
+	end)
+
+	it("an offline character at the target is done", function()
+		local ns = harness()
+		ns.Goals.Store.install(gLeveling())
+		seedSkill(ns, "Aaa-Realm", { [TAILORING] = { rank = 300, max = 300 } })
+		assert.equal("done", ns.Goals.Presenter.matrix({}).goals[1].cells["Aaa-Realm"].state)
+	end)
+
+	it("an offline character with no skill yet is todo, with 0 / 300", function()
+		local ns = harness()
+		ns.Goals.Store.install(gLeveling())
+		seedSkill(ns, "Aaa-Realm", {})
+		local cell = ns.Goals.Presenter.matrix({}).goals[1].cells["Aaa-Realm"]
+		assert.equal("todo", cell.state)
+		assert.equal(0, cell.progress)
+		assert.equal(300, cell.max)
+	end)
+
+	it("a snapshot from before skills were recorded is stale, not 0", function()
+		local ns = harness()
+		ns.Goals.Store.install(gLeveling())
+		seedSkill(ns, "Aaa-Realm", nil)
+		assert.equal("stale", ns.Goals.Presenter.matrix({}).goals[1].cells["Aaa-Realm"].state)
+	end)
+
+	it("the current character shows its live skill the same way", function()
+		local ns = harness()
+		ns.Goals.Store.install(gLeveling())
+		liveSkill(143, 150)
+		local cell = ns.Goals.Presenter.matrix({}).goals[1].cells[ME]
+		assert.equal("partial", cell.state)
+		assert.equal(143, cell.progress)
+		assert.equal(300, cell.max)
+	end)
+
+	it("a goal with real steps keeps its step-count cell", function()
+		local ns = harness()
+		local g = gCrests()
+		g.done = { evaluator = "skill", params = { profession = TAILORING, amount = 300 } }
+		ns.Goals.Store.install(g)
+		liveSkill(143, 150)
+		local cell = ns.Goals.Presenter.matrix({ row("g:crests", 1, "Cap", { done = false }) }).goals[1].cells[ME]
+		assert.equal("todo", cell.state)
+		assert.is_nil(cell.progress)
 	end)
 end)
