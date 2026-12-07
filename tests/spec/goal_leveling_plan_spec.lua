@@ -22,10 +22,10 @@ local function loadVectors()
 	local content = f:read("*a"); f:close()
 	local ok, json = pcall(require, "dkjson")
 	if not ok then return nil, "dkjson not available" end
+	-- The file is there and dkjson loaded: a file that does not decode is a failure, not a skip.
 	local data = json.decode(content)
-	if type(data) ~= "table" or type(data.vectors) ~= "table" then
-		return nil, "vectors did not decode to a table"
-	end
+	assert(type(data) == "table" and type(data.vectors) == "table", "the plan vectors file did not decode")
+	assert(#data.vectors > 0, "the plan vectors file holds no vector")
 	return data.vectors
 end
 
