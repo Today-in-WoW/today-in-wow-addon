@@ -171,11 +171,11 @@ end
 
 -- A view model that reports why the goal cannot be planned. The rest of the shape is
 -- there so a display can read it without checks.
-local function unreadableView(goal, message, char)
+local function unreadableView(goal, message, char, complete)
 	return {
 		goalId = goal.id, profession = goal.profession,
 		skill = char and char.skill, max = char and char.max,
-		target = goal.target, complete = false, current = nil,
+		target = goal.target, complete = complete == true, current = nil,
 		entries = {}, materials = {}, error = message,
 	}
 end
@@ -208,28 +208,30 @@ local function planView(goal, plan, char, complete)
 	}
 end
 
+-- The view of one leveling goal. May raise: planLeveling guards it.
+local function buildView(ref)
+	local goal = ref.goal
+	local doneResult = ref.doneRef and results[ref.doneRef]
+	local complete = doneResult ~= nil and doneResult.done == true
+	local char, bags, bank = ns.Goals.LevelingReader.read(goal)
+	if not char then return unreadableView(goal, bags, nil, complete) end
+	-- normalizeRecipes raises on a malformed recipe; the codec checks the shape at
+	-- install, so this guards a goal that reached the store another way.
+	local ok, plan, message = pcall(ns.Goals.LevelingPlan.plan, goal.route, goal.recipes or {}, char, bags, bank)
+	if not ok then return unreadableView(goal, tostring(plan), char, complete) end
+	if not plan then return unreadableView(goal, message, char, complete) end
+	return planView(goal, plan, char, complete)
+end
+
 -- Plan one leveling goal from the live character. Never raises: a goal that cannot be
 -- planned (a craft with no recipe, malformed recipes, a skill the client will not
--- tell) gets a view with `error` set, and the other goals go on. Returns true when
--- the view differs from the last one.
+-- tell, a reader or a stored route that raises) gets a view with `error` set, and the
+-- other goals go on. Returns true when the view differs from the last one.
 local function planLeveling(ref)
-	local goal = ref.goal
-	local char, bags, bank = ns.Goals.LevelingReader.read(goal)
-	local view
-	if not char then
-		view = unreadableView(goal, bags)
-	else
-		-- normalizeRecipes raises on a malformed recipe; the codec checks the shape at
-		-- install, so this guards a goal that reached the store another way.
-		local ok, plan, message = pcall(ns.Goals.LevelingPlan.plan, goal.route, goal.recipes or {}, char, bags, bank)
-		if not ok then
-			view = unreadableView(goal, tostring(plan), char)
-		elseif not plan then
-			view = unreadableView(goal, message, char)
-		else
-			local doneResult = ref.doneRef and results[ref.doneRef]
-			view = planView(goal, plan, char, doneResult ~= nil and doneResult.done == true)
-		end
+	local ok, view = pcall(buildView, ref)
+	if not ok then
+		local doneResult = ref.doneRef and results[ref.doneRef]
+		view = unreadableView(ref.goal, tostring(view), nil, doneResult ~= nil and doneResult.done == true)
 	end
 	local moved = not sameValue(levelingViews[ref.id], view)
 	levelingViews[ref.id] = view
@@ -240,11 +242,12 @@ end
 local function runPass()
 	local t0 = debugprofilestop and debugprofilestop()
 	local changed, n = false, 0
-	local planRefs = {}
+	local planRefs   -- made when the pass has a leveling goal to plan
 	for ref in pairs(dirty) do
 		if ref.isLeveling then
 			-- Planned after the loop: its view reads the goal's `done` result, which
 			-- this same pass may be about to refresh.
+			planRefs = planRefs or {}
 			planRefs[#planRefs + 1] = ref
 		else
 			-- Done and show refs carry params directly; step refs read them off
@@ -262,10 +265,12 @@ local function runPass()
 		end
 	end
 	dirty = {}
-	for _, ref in ipairs(planRefs) do
-		if planLeveling(ref) then changed = true end
-		n = n + 1
-		stats.evaluators[ref.ev] = (stats.evaluators[ref.ev] or 0) + 1
+	if planRefs then
+		for _, ref in ipairs(planRefs) do
+			if planLeveling(ref) then changed = true end
+			n = n + 1
+			stats.evaluators[ref.ev] = (stats.evaluators[ref.ev] or 0) + 1
+		end
 	end
 
 	local ms = t0 and (debugprofilestop() - t0) or 0

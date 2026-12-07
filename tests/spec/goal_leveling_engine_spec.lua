@@ -605,6 +605,32 @@ describe("leveling engine: a bad goal breaks nothing else", function()
 		assert.is_string(view(ns).error)
 	end)
 
+	it("a reader that raises does not raise out of the pass", function()
+		local ns, mock = harness()
+		start(ns, mock, levelingGoal())
+		ns.Goals.LevelingReader.read = function() error("boom") end
+		mock.fireEvent("SKILL_LINES_CHANGED")
+		assert.has_no.errors(function() settle(ns, mock) end)
+		assert.is_truthy(view(ns).error:find("boom", 1, true))
+	end)
+
+	it("a stored goal whose view cannot be built reports an error and does not raise", function()
+		local ns, mock = harness()
+		start(ns, mock, levelingGoal())
+		ns.Goals.Store.get("tiw:level").goal.vendor = 5   -- reached the store another way: ipairs(5) raises
+		mock.fireEvent("SKILL_LINES_CHANGED")
+		assert.has_no.errors(function() settle(ns, mock) end)
+		assert.is_string(view(ns).error)
+	end)
+
+	it("a view with an error is still complete when the goal's done reports done", function()
+		local ns, mock, game = harness()
+		game.rank, game.max = 75, 75
+		start(ns, mock, levelingGoal({ recipes = {} }))
+		assert.is_string(view(ns).error)
+		assert.is_true(view(ns).complete)
+	end)
+
 	it("an unreadable skill reports an error", function()
 		local ns, mock = harness()
 		_G.GetProfessions = nil
