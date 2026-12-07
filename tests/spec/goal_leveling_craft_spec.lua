@@ -798,6 +798,18 @@ describe("Craft button frame (criterion 17d)", function()
 		assert.is_nil(b:GetAttribute("spell"))
 	end)
 
+	-- SecureActionButton_OnClick (Blizzard_FrameXML/SecureTemplates.lua, fdid 7430850) runs the
+	-- action on key down when useOnKeyDown is unset and the ActionButtonUseKeyDown CVar is on (the
+	-- default). The button registers LeftButtonUp only, so it must say useOnKeyDown = false or the
+	-- secure cast never runs.
+	it("acts on the button-up click it registers for", function()
+		local ns, _, _, made, clip, line = setup()
+		local Craft = ns.Goals.LevelingCraft
+		Craft.setTargets("tracker", clip, { { row = line, goalId = "tiw:level" } })
+		Craft.update()
+		assert.is_false(buttons(made)[1]:GetAttribute("useOnKeyDown"))
+	end)
+
 	it("scans the spellbook once per profession until the spellbook changes", function()
 		local ns, mock, _, _, clip, line = setup()
 		local Craft = ns.Goals.LevelingCraft

@@ -403,6 +403,9 @@ local function createButton()
 	local b = CreateFrame("Button", nil, UIParent, "SecureActionButtonTemplate")
 	b:SetSize(LevelingCraft.BUTTON_W, BUTTON_H)
 	b:RegisterForClicks("LeftButtonUp")
+	-- SecureActionButton_OnClick (SecureTemplates.lua, fdid 7430850) acts on key down when this is
+	-- unset and the ActionButtonUseKeyDown CVar is on (the default): an up click would do nothing.
+	b:SetAttribute("useOnKeyDown", false)
 	local rim = b:CreateTexture(nil, "BACKGROUND")
 	rim:SetAllPoints()
 	rim:SetColorTexture(0.5, 0.5, 0.55, 0.9)
