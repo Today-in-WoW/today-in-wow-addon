@@ -621,7 +621,7 @@ local function configText(fr, str, x, cr, cg, cb, y, contentW)
 end
 
 -- A leveling goal's body (profession leveling D8): only the entry that is current now,
--- the craft count beside it and the reagents missing from the bags under it. Done
+-- and under it the craft count and the reagents missing from the bags. Done
 -- entries, waiting entries, notes and the materials list stay in the /tiw window.
 -- `lv` is Presenter.levelingPinned's table. Returns the height used.
 --
@@ -644,7 +644,6 @@ local function configLeveling(lv, y, contentW, goalId, unsupported)
 
 	local label = cur.text
 	if cur.label then label = label .. "  |cff8c8c93" .. cur.label .. "|r" end   -- the trainer, beside the text
-	if cur.crafts then label = label .. "  |cff9d9d9d" .. cur.crafts .. "|r" end
 	if cur.levelText then label = label .. "  |cffff8080" .. cur.levelText .. "|r" end
 	local fr = acquireLine()
 	fr.currentEntry = cur
@@ -653,6 +652,9 @@ local function configLeveling(lv, y, contentW, goalId, unsupported)
 	local h = configStep(fr, { index = 0, label = label, result = { done = false } }, y, contentW,
 		goalId, unsupported, reserve)
 	craftTargets[#craftTargets + 1] = { row = fr, goalId = goalId }
+	if cur.crafts then   -- its own line, indented under the entry
+		h = h + configText(acquireLine(), cur.crafts, INDENT + 8, 0.62, 0.62, 0.62, y - h, contentW)
+	end
 	if cur.missingText then
 		h = h + configText(acquireLine(), cur.missingText, INDENT + 8, 0.8, 0.62, 0.4, y - h, contentW)
 	end
