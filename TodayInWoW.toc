@@ -52,6 +52,7 @@ goals\catalog_forever.lua
 goals\season.lua
 goals\presenter.lua
 goals\directions.lua
+goals\directions_adapter.lua
 goals\links.lua
 goals\autohide.lua
 goals\settings_model.lua
@@ -74,6 +75,7 @@ goals\evaluators\questlog.lua
 goals\evaluators\taskquest.lua
 goals\evaluators\vault.lua
 goals\evaluators\item.lua
+goals\evaluators\waypoint.lua
 goals\evaluators\group.lua
 goals\dev.lua
 collectors\basics.lua

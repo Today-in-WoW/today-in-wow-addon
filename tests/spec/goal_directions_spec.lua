@@ -317,3 +317,623 @@ describe("Directions.plan", function()
 		assert.same({ { text = "Go here", at = at } }, D.plan({ index = 2, at = at }, "Go here"))
 	end)
 end)
+
+-- ===========================================================================
+-- ns.Goals.DirectionsAdapter: the game calls, the marker, TomTom and the ticker.
+-- The WoW APIs are stubbed on _G after mock.install(); Engine is a recorder.
+-- World model: map 10 and 11 are inst 1, map 20 is inst 2, map 99 cannot be
+-- placed. A map is 1000 yards wide, so a coordinate of 1000 is 100 yards.
+-- ===========================================================================
+
+local ADAPTER_FILES = {
+	"core/util.lua", "goals/registry.lua", "goals/store.lua", "goals/substrate.lua",
+	"goals/offline.lua", "goals/season.lua", "goals/presenter.lua", "goals/directions.lua",
+	"goals/directions_adapter.lua", "goals/evaluators/flag.lua", "goals/evaluators/waypoint.lua",
+}
+
+local GAME_GLOBALS = {
+	"UnitPosition", "GetInstanceInfo", "UiMapPoint", "CreateVector2D", "C_SuperTrack", "TomTom",
+	"UnitName", "GetRealmName", "UnitLevel", "UnitClass", "TiWDB",
+}
+
+-- opts.noMarkerApi: leave C_Map.SetUserWaypoint out. opts.noSuperTrack: leave C_SuperTrack out.
+local function adapterHarness(opts)
+	opts = opts or {}
+	local mock = dofile("tests/wow_mock.lua")
+	mock.install()
+	_G.TiWDB = nil
+	_G.UnitName = function() return "Main" end
+	_G.GetRealmName = function() return "Realm" end
+	_G.UnitLevel = function() return 80 end
+	_G.UnitClass = function() return "Mage", "MAGE" end
+
+	local game = {
+		player = nil,                       -- { x, y, inst } in yards, or nil (no position)
+		instanceType = "none", instanceID = 2601,
+		waypoint = nil, superTracked = false, setCalls = 0, clearCalls = 0,
+		mapPos = nil,                       -- { x, y } fractions for GetPlayerMapPosition
+		tomtom = { added = {}, removed = {} },
+	}
+	if not opts.noMarkerApi then
+		_G.C_Map.SetUserWaypoint = function(point)
+			game.setCalls = game.setCalls + 1
+			game.waypoint = point
+			return true
+		end
+	end
+	_G.C_Map.ClearUserWaypoint = function() game.clearCalls = game.clearCalls + 1; game.waypoint = nil end
+	_G.C_Map.GetWorldPosFromMapPos = function(map, v)
+		local inst = INST_OF_MAP[map]
+		if not inst then return nil end
+		return inst, { x = v.x * 1000, y = v.y * 1000 }
+	end
+	_G.C_Map.GetPlayerMapPosition = function() return game.mapPos end
+	_G.C_SuperTrack = nil
+	if not opts.noSuperTrack then
+		_G.C_SuperTrack = { SetSuperTrackedUserWaypoint = function(on) game.superTracked = on end }
+	end
+	_G.UiMapPoint = { CreateFromCoordinates = function(map, x, y)
+		return { uiMapID = map, position = { x = x, y = y } }
+	end }
+	_G.CreateVector2D = function(x, y) return { x = x, y = y } end
+	_G.UnitPosition = function()
+		if not game.player then return nil end
+		return game.player.x, game.player.y, 0, game.player.inst
+	end
+	_G.GetInstanceInfo = function()
+		return "Name", game.instanceType, 0, "", 0, 0, false, game.instanceID
+	end
+	_G.TomTom = nil
+
+	local ns = {}
+	ns.charKey = function() return "Main-Realm" end
+	for _, f in ipairs(ADAPTER_FILES) do assert(loadfile(f))("TiW", ns) end
+	mock.fireEvent("ADDON_LOADED", "TiW")
+	mock.baseFrames = #mock.frames
+
+	-- Engine recorder. viewModel builds the flat rows for every active goal from the
+	-- Store; env.done["<id>:<index>"] marks a step done.
+	local env = { done = {}, rerenders = 0, dirtied = {} }
+	ns.Goals.Engine = {
+		viewModel = function()
+			local rows = {}
+			for _, rec in ipairs(ns.Goals.Store.list()) do
+				if rec.state.active then
+					for i, step in ipairs(rec.goal.steps) do
+						rows[#rows + 1] = { id = rec.id, index = i, label = step.label,
+							result = { done = env.done[rec.id .. ":" .. i] == true } }
+					end
+				end
+			end
+			return rows
+		end,
+		rerender = function() env.rerenders = env.rerenders + 1 end,
+		markDirtyFor = function(name) env.dirtied[#env.dirtied + 1] = name end,
+	}
+	return ns, mock, game, env
+end
+
+-- A fake TomTom with the two calls the adapter uses.
+local function installTomTom(game)
+	local tt = {}
+	function tt:AddWaypoint(map, x, y, o)
+		local uid = { map, x, y, title = o and o.title, opts = o }
+		game.tomtom.added[#game.tomtom.added + 1] = uid
+		return uid
+	end
+	function tt:RemoveWaypoint(uid) game.tomtom.removed[#game.tomtom.removed + 1] = uid end
+	_G.TomTom = tt
+	return tt
+end
+
+-- steps: array of { at, label?, real? }. A real step is a flag step, the others are waypoints.
+local function installGoal(ns, id, steps, at)
+	local g = { v = 1, id = id, rev = 1, name = "Goal " .. id, scope = "perchar", at = at, steps = {} }
+	for i, s in ipairs(steps) do
+		g.steps[i] = {
+			label = s.label or ("Step " .. i),
+			evaluator = s.real and "flag" or "waypoint",
+			params = s.real and { quest = 1 } or {},
+			at = s.at,
+		}
+	end
+	assert.equal("installed", ns.Goals.Store.install(g))
+	return g
+end
+
+local function liveTimers(mock)
+	local n = 0
+	for _, t in ipairs(mock.timers) do
+		if not t.cancelled then n = n + 1 end
+	end
+	return n
+end
+
+local function onUpdateScripts(mock)
+	local n = 0
+	for _, f in ipairs(mock.frames) do
+		if f._scripts.OnUpdate then n = n + 1 end
+	end
+	return n
+end
+
+-- Events on frames created after the harness loaded: the adapter's own frame.
+local function registeredEvents(mock)
+	local seen = {}
+	for i = mock.baseFrames + 1, #mock.frames do
+		for ev in pairs(mock.frames[i]._events) do seen[ev] = true end
+	end
+	return seen
+end
+
+describe("DirectionsAdapter", function()
+	after_each(function()
+		for _, name in ipairs(GAME_GLOBALS) do _G[name] = nil end
+	end)
+
+	it("the adapter is absent without the marker API", function()
+		local ns, mock = adapterHarness({ noMarkerApi = true })
+		assert.is_nil(ns.Goals.DirectionsAdapter)
+		local ns2 = adapterHarness({ noSuperTrack = true })
+		assert.is_nil(ns2.Goals.DirectionsAdapter)
+		-- Nothing of the module runs: no timer, and no frame beyond the Store's own.
+		assert.equal(0, liveTimers(mock))
+		assert.equal(0, onUpdateScripts(mock))
+	end)
+
+	it("the adapter is present with the marker API", function()
+		local ns = adapterHarness()
+		assert.is_table(ns.Goals.DirectionsAdapter)
+	end)
+
+	describe("position", function()
+		it("here reads the player position and no instance in the open world", function()
+			local ns, _, game = adapterHarness()
+			game.player = { x = 12.5, y = 40, inst = 1 }
+			local h = ns.Goals.DirectionsAdapter.here()
+			assert.same({ inst = 1, x = 12.5, y = 40 }, h.point)
+			assert.is_nil(h.instance)
+		end)
+
+		it("here has no point and the instance id inside an instance", function()
+			local ns, _, game = adapterHarness()
+			game.player = nil
+			game.instanceType, game.instanceID = "raid", 631
+			local h = ns.Goals.DirectionsAdapter.here()
+			assert.is_nil(h.point)
+			assert.equal(631, h.instance)
+		end)
+
+		it("resolve maps a location to a point in yards, and nil for a map it cannot place", function()
+			local ns = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			local p = A.resolve(loc(10, 5380, 8710))
+			assert.equal(1, p.inst)
+			assert.near(538, p.x, 1e-6)
+			assert.near(871, p.y, 1e-6)
+			assert.equal(2, A.resolve(loc(20, 1000, 2000)).inst)
+			assert.is_nil(A.resolve(loc(99, 100, 100)))
+		end)
+
+		it("arrivedNow follows the 30 yard rule and the enter rule", function()
+			local ns, _, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 100, y = 100, inst = 1 }
+			assert.is_true(A.arrivedNow(loc(10, 1000, 1000)))
+			game.player = { x = 131, y = 100, inst = 1 }
+			assert.is_false(A.arrivedNow(loc(10, 1000, 1000)))
+			game.player = nil
+			game.instanceType, game.instanceID = "raid", 631
+			assert.is_true(A.arrivedNow(loc(10, 1000, 1000, 631)))
+			assert.is_false(A.arrivedNow(loc(10, 1000, 1000, 632)))
+		end)
+
+		it("hereText prints map, x, y and enter", function()
+			local ns, mock, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			mock.mapID = 118
+			game.mapPos = { x = 0.538, y = 0.871 }
+			assert.equal("at = { map = 118, x = 5380, y = 8710 }", A.hereText())
+			game.instanceType, game.instanceID = "raid", 631
+			assert.equal("at = { map = 118, x = 5380, y = 8710, enter = 631 }", A.hereText())
+		end)
+
+		it("hereText says so when the map position is unreadable", function()
+			local ns, mock, game = adapterHarness()
+			mock.mapID = 118
+			game.mapPos = nil
+			assert.equal("no map position here", ns.Goals.DirectionsAdapter.hereText())
+			mock.mapID = nil
+			assert.equal("no map position here", ns.Goals.DirectionsAdapter.hereText())
+		end)
+	end)
+
+	describe("route lifecycle", function()
+		it("no timer and no OnUpdate before start", function()
+			local ns, mock = adapterHarness()
+			installGoal(ns, "g1", { { at = loc(10, 5000, 5000) } })
+			assert.equal(0, liveTimers(mock))
+			assert.equal(0, onUpdateScripts(mock))
+			assert.is_nil(ns.Goals.DirectionsAdapter.active())
+		end)
+
+		it("no timer and no OnUpdate after stop", function()
+			local ns, mock, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installGoal(ns, "g1", { { at = loc(10, 5000, 5000) } })
+			assert.is_true(A.start("g1"))
+			assert.equal(1, liveTimers(mock))      -- the 0.5 s arrival ticker, and nothing else
+			assert.equal(0, onUpdateScripts(mock)) -- never an OnUpdate
+			assert.is_true(registeredEvents(mock).ZONE_CHANGED_NEW_AREA)
+			assert.is_true(registeredEvents(mock).PLAYER_ENTERING_WORLD)
+			A.stop()
+			assert.equal(0, liveTimers(mock))
+			assert.equal(0, onUpdateScripts(mock))
+			assert.same({}, registeredEvents(mock))
+			assert.is_nil(A.active())
+		end)
+
+		it("start sets the marker and super-tracks it", function()
+			local ns, _, game, env = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installGoal(ns, "g1", { { at = loc(10, 5000, 2500), label = "Boss" } })
+			assert.is_true(A.start("g1"))
+			assert.equal(10, game.waypoint.uiMapID)
+			assert.equal(0.5, game.waypoint.position.x)
+			assert.equal(0.25, game.waypoint.position.y)
+			assert.is_true(game.superTracked)
+			local route = A.active()
+			assert.equal("g1", route.goalId)
+			assert.equal(1, route.target.index)
+			assert.equal("Boss", route.leg[1].text)
+			assert.equal(1, env.rerenders)
+		end)
+
+		it("start guides to the requested step", function()
+			local ns, _, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installGoal(ns, "g1", { { at = loc(10, 1000, 1000) }, { at = loc(10, 9000, 9000) } })
+			assert.is_true(A.start("g1", 2))
+			assert.equal(2, A.active().target.index)
+			assert.equal(0.9, game.waypoint.position.x)
+		end)
+
+		it("start returns false with no target and sets nothing", function()
+			local ns, mock, game, env = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installGoal(ns, "g1", { { at = loc(10, 5000, 5000) }, { real = true } })
+			env.done["g1:1"] = true
+			assert.is_false(A.start("g1"))
+			assert.is_false(A.start("g1", 2))           -- step 2 has no location
+			assert.is_false(A.start("missing"))
+			assert.is_nil(game.waypoint)
+			assert.is_false(game.superTracked)
+			assert.equal(0, liveTimers(mock))
+			assert.is_nil(A.active())
+		end)
+
+		it("start returns false for a goal that is not active", function()
+			local ns, _, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installGoal(ns, "g1", { { at = loc(10, 5000, 5000) } })
+			ns.Goals.Store.setActive("g1", false)
+			assert.is_false(A.start("g1"))
+		end)
+
+		it("start adds a TomTom waypoint only when TomTom is loaded, checked at call time", function()
+			local ns, _, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installGoal(ns, "g1", { { at = loc(10, 5000, 2500), label = "Boss" } })
+			-- TomTom is absent when the adapter loads and at the first start.
+			assert.is_false(A.hasTomTom())
+			assert.is_true(A.start("g1"))
+			assert.is_not_nil(game.waypoint)
+			assert.equal(0, #game.tomtom.added)
+			A.stop()
+			-- TomTom loads later: the next start sees it.
+			installTomTom(game)
+			assert.is_true(A.hasTomTom())
+			assert.is_true(A.start("g1"))
+			assert.equal(1, #game.tomtom.added)
+			local uid = game.tomtom.added[1]
+			assert.equal(10, uid[1])
+			assert.equal(0.5, uid[2])
+			assert.equal(0.25, uid[3])
+			assert.equal("Boss", uid.title)
+			assert.is_false(uid.opts.persistent)
+			assert.is_true(uid.opts.silent)
+			assert.is_true(uid.opts.crazy)
+			-- TomTom goes away: checked per call again.
+			_G.TomTom = nil
+			assert.is_false(A.hasTomTom())
+		end)
+
+		it("a TomTom with only AddWaypoint is not used", function()
+			local ns, _, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installGoal(ns, "g1", { { at = loc(10, 5000, 5000) } })
+			_G.TomTom = { AddWaypoint = function() return {} end }
+			assert.is_false(A.hasTomTom())
+			assert.is_true(A.start("g1"))
+			assert.is_not_nil(game.waypoint)
+		end)
+
+		it("stop clears marker and TomTom", function()
+			local ns, _, game, env = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installTomTom(game)
+			installGoal(ns, "g1", { { at = loc(10, 5000, 5000) } })
+			assert.is_true(A.start("g1"))
+			local uid = game.tomtom.added[1]
+			env.rerenders = 0
+			A.stop()
+			assert.is_nil(game.waypoint)
+			assert.is_false(game.superTracked)
+			assert.same({ uid }, game.tomtom.removed)
+			assert.is_nil(A.active())
+			assert.equal(1, env.rerenders)
+		end)
+
+		it("stop with no route leaves the player's own marker alone", function()
+			local ns, _, game, env = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.waypoint = { uiMapID = 10, position = { x = 0.1, y = 0.1 } }
+			A.stop()
+			assert.is_not_nil(game.waypoint)
+			assert.equal(0, game.clearCalls)
+			assert.equal(0, env.rerenders)
+		end)
+
+		it("a second start replaces the first", function()
+			local ns, mock, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installTomTom(game)
+			installGoal(ns, "g1", { { at = loc(10, 1000, 1000) }, { at = loc(10, 9000, 9000) } })
+			installGoal(ns, "g2", { { at = loc(20, 4000, 4000) } })
+			assert.is_true(A.start("g1", 1))
+			local first = game.tomtom.added[1]
+			assert.is_true(A.start("g2"))
+			assert.equal("g2", A.active().goalId)
+			assert.equal(20, game.waypoint.uiMapID)
+			assert.is_true(game.superTracked)
+			assert.same({ first }, game.tomtom.removed)
+			assert.equal(2, #game.tomtom.added)
+			-- One ticker, one set of events.
+			assert.equal(1, liveTimers(mock))
+			A.stop()
+			assert.same({ game.tomtom.added[2] }, { game.tomtom.removed[2] })
+			assert.equal(0, liveTimers(mock))
+		end)
+	end)
+
+	describe("tick", function()
+		it("tick moves to the next location on arrival", function()
+			local ns, mock, game, env = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installTomTom(game)
+			installGoal(ns, "g1", {
+				{ at = loc(10, 1000, 1000), label = "First" },
+				{ at = loc(10, 9000, 9000), label = "Second" },
+			})
+			assert.is_true(A.start("g1"))
+			assert.equal(1, A.active().target.index)
+			local firstUid = game.tomtom.added[1]
+			env.rerenders = 0
+
+			game.player = { x = 100, y = 100, inst = 1 }   -- at the first location
+			mock.advance(0.5)
+			local route = A.active()
+			assert.equal(2, route.target.index)
+			assert.equal("Second", route.leg[1].text)
+			assert.equal(0.9, game.waypoint.position.x)
+			assert.is_true(game.superTracked)
+			assert.same({ firstUid }, game.tomtom.removed)
+			assert.equal(2, #game.tomtom.added)
+			assert.equal("Second", game.tomtom.added[2].title)
+			assert.equal(1, env.rerenders)
+			assert.same({ "waypoint" }, env.dirtied)
+		end)
+
+		it("tick leaves the marker alone while the route is unchanged", function()
+			local ns, mock, game, env = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installGoal(ns, "g1", { { at = loc(10, 9000, 9000) } })
+			assert.is_true(A.start("g1"))
+			local sets, rerenders = game.setCalls, env.rerenders
+			mock.advance(1.5)
+			game.player = { x = 10, y = 10, inst = 1 }
+			mock.advance(1.5)
+			assert.equal(sets, game.setCalls)
+			assert.equal(rerenders, env.rerenders)
+			assert.same({}, env.dirtied)
+		end)
+
+		it("tick marks waypoint dirty when an arrival result changes, in both directions", function()
+			local ns, mock, game, env = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installGoal(ns, "g1", { { at = loc(10, 9000, 9000) }, { at = loc(10, 1000, 1000) } })
+			env.done["g1:2"] = true      -- the second step is not a target, but still a waypoint step
+			assert.is_true(A.start("g1"))
+			mock.advance(0.5)
+			assert.same({}, env.dirtied)
+			game.player = { x = 100, y = 100, inst = 1 }
+			mock.advance(0.5)
+			assert.same({ "waypoint" }, env.dirtied)
+			game.player = { x = 0, y = 0, inst = 1 }
+			mock.advance(0.5)
+			assert.same({ "waypoint", "waypoint" }, env.dirtied)
+		end)
+
+		it("a map-change event runs a tick", function()
+			local ns, mock, game, env = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installGoal(ns, "g1", { { at = loc(10, 1000, 1000) }, { at = loc(10, 9000, 9000) } })
+			assert.is_true(A.start("g1"))
+			game.player = { x = 100, y = 100, inst = 1 }
+			mock.fireEvent("ZONE_CHANGED_NEW_AREA")
+			assert.equal(2, A.active().target.index)
+			game.player = { x = 900, y = 900, inst = 1 }
+			env.done["g1:1"] = true
+			mock.fireEvent("PLAYER_ENTERING_WORLD")
+			assert.is_nil(A.active())
+		end)
+
+		it("tick stops when guidance ends", function()
+			local ns, mock, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installTomTom(game)
+			installGoal(ns, "g1", { { at = loc(10, 1000, 1000) } })
+			assert.is_true(A.start("g1"))
+			game.player = { x = 100, y = 100, inst = 1 }
+			mock.advance(0.5)
+			assert.is_nil(A.active())
+			assert.is_nil(game.waypoint)
+			assert.is_false(game.superTracked)
+			assert.equal(1, #game.tomtom.removed)
+			assert.equal(0, liveTimers(mock))
+			assert.same({}, registeredEvents(mock))
+		end)
+
+		it("tick stops when the goal is gone", function()
+			local ns, mock, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installTomTom(game)
+			installGoal(ns, "g1", { { at = loc(10, 5000, 5000) } })
+			assert.is_true(A.start("g1"))
+			assert.is_true(ns.Goals.Store.remove("g1"))
+			assert.has_no.errors(function() mock.advance(0.5) end)
+			assert.is_nil(A.active())
+			assert.is_nil(game.waypoint)
+			assert.is_false(game.superTracked)
+			assert.equal(1, #game.tomtom.removed)
+			assert.equal(0, liveTimers(mock))
+		end)
+
+		it("tick stops when the goal is deactivated", function()
+			local ns, mock, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installGoal(ns, "g1", { { at = loc(10, 5000, 5000) } })
+			assert.is_true(A.start("g1"))
+			ns.Goals.Store.setActive("g1", false)
+			assert.has_no.errors(function() mock.advance(0.5) end)
+			assert.is_nil(A.active())
+			assert.is_nil(game.waypoint)
+			assert.equal(0, liveTimers(mock))
+		end)
+
+		it("tick copes with a step that has no result yet", function()
+			local ns, mock, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installGoal(ns, "g1", { { at = loc(10, 5000, 5000) } })
+			assert.is_true(A.start("g1"))
+			-- The engine restarted and has not evaluated yet: rows carry no result.
+			local engine = ns.Goals.Engine
+			engine.viewModel = function()
+				return { { id = "g1", index = 1, label = "Step 1" } }
+			end
+			assert.has_no.errors(function() mock.advance(0.5) end)
+			assert.equal(1, A.active().target.index)
+		end)
+
+		it("no position inside an instance keeps the target", function()
+			local ns, mock, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installGoal(ns, "g1", { { at = loc(10, 5000, 5000) }, { at = loc(10, 9000, 9000) } })
+			assert.is_true(A.start("g1"))
+			local target = A.active().target
+			local sets = game.setCalls
+			game.player = nil                                 -- UnitPosition is nil inside an instance
+			game.instanceType, game.instanceID = "party", 999 -- not an `enter` of any step
+			assert.has_no.errors(function() mock.advance(2) end)
+			assert.equal(target, A.active().target)
+			assert.equal(sets, game.setCalls)
+			assert.is_not_nil(game.waypoint)
+			assert.equal(1, liveTimers(mock))
+		end)
+
+		it("arrival through enter works without a position", function()
+			local ns, mock, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installGoal(ns, "g1", {
+				{ at = loc(10, 1000, 1000, 631), label = "Enter" },
+				{ at = loc(10, 9000, 9000), label = "Beyond" },
+			})
+			assert.is_true(A.start("g1"))
+			assert.equal(1, A.active().target.index)
+			game.player = nil
+			game.instanceType, game.instanceID = "raid", 631
+			mock.advance(0.5)
+			assert.equal(2, A.active().target.index)
+		end)
+	end)
+
+	describe("showAll", function()
+		it("showAll adds one TomTom waypoint per open step with at", function()
+			local ns, _, game, env = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			installTomTom(game)
+			installGoal(ns, "g1", {
+				{ at = loc(10, 1000, 1000), label = "Open one" },
+				{ at = loc(10, 2000, 2000), label = "Done one" },
+				{ real = true, label = "No location" },
+				{ at = loc(20, 3000, 4000), label = "Open two" },
+			}, loc(10, 500, 500))
+			env.done["g1:2"] = true
+			assert.equal(2, A.showAll("g1"))
+			assert.equal(2, #game.tomtom.added)
+			assert.equal("Open one", game.tomtom.added[1].title)
+			assert.equal(0.1, game.tomtom.added[1][2])
+			assert.equal(20, game.tomtom.added[2][1])
+			assert.equal(0.3, game.tomtom.added[2][2])
+			assert.equal(0.4, game.tomtom.added[2][3])
+			-- They are extra waypoints: not the arrow, not saved, and no native marker.
+			assert.is_false(game.tomtom.added[1].opts.crazy)
+			assert.is_false(game.tomtom.added[1].opts.persistent)
+			assert.is_nil(game.waypoint)
+			assert.is_nil(A.active())
+		end)
+
+		it("showAll adds nothing without TomTom", function()
+			local ns, _, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			installGoal(ns, "g1", { { at = loc(10, 1000, 1000) } })
+			assert.equal(0, A.showAll("g1"))
+			assert.equal(0, #game.tomtom.added)
+		end)
+
+		it("showAll returns 0 for a goal that is gone", function()
+			local ns, _, game = adapterHarness()
+			installTomTom(game)
+			assert.equal(0, ns.Goals.DirectionsAdapter.showAll("missing"))
+		end)
+	end)
+end)
+
+describe("Directions.openTargets with an unevaluated step", function()
+	it("treats a step with no result as open", function()
+		local D = loadDirections()
+		local entry = { id = "g1", steps = { { index = 1, label = "Step 1", at = loc(10, 1000, 1000) } } }
+		local open = D.openTargets(goal, entry, {})
+		assert.equal(1, #open)
+		assert.equal(1, open[1].index)
+	end)
+end)

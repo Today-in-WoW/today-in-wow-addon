@@ -32,7 +32,9 @@ function Directions.openTargets(_, entry, unsupported)
 	for _, index in ipairs(unsupported) do skip[index] = true end
 	local targets = {}
 	for _, step in ipairs(entry.steps) do
-		if step.at and not step.ignored and step.result.done ~= true and not skip[step.index] then
+		-- A step with no result yet (the engine restarted, no pass has run) is not done.
+		local done = step.result and step.result.done == true
+		if step.at and not step.ignored and not done and not skip[step.index] then
 			targets[#targets + 1] = { index = step.index, at = step.at }
 		end
 	end
@@ -83,7 +85,7 @@ function Directions.plan(target, label)
 	return { { text = label, at = target.at } }
 end
 
-local function labelFor(goal, entry, target)
+function Directions.labelFor(goal, entry, target)
 	if target.index == nil then return goal.name end
 	for _, step in ipairs(entry.steps) do
 		if step.index == target.index then return step.label end
@@ -108,7 +110,7 @@ function Directions.advance(route, goal, entry, unsupported, here, resolve)
 	return {
 		goalId = route.goalId,
 		target = nextTarget,
-		leg = Directions.plan(nextTarget, labelFor(goal, entry, nextTarget)),
+		leg = Directions.plan(nextTarget, Directions.labelFor(goal, entry, nextTarget)),
 	}
 end
 
