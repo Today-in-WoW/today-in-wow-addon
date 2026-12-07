@@ -901,17 +901,18 @@ end
 -- ---------------------------------------------------------------------------
 -- A leveling goal's body in the detail panel (profession leveling D8): the skill, the
 -- materials list ("have / need", "(vendor)" for what a vendor sells) and the whole
--- route, each entry marked [x] done, [>] current or [ ] waiting, with its craft count,
--- missing reagents and note under it. The text and numbers come from
--- Presenter.levelingDetail; this builds rows from them.
+-- route, each entry marked with the step rows' icons (check done, yellow dot current,
+-- grey dot waiting), with its craft count, missing reagents and note under it. The text
+-- and numbers come from Presenter.levelingDetail; this builds rows from them.
 -- ---------------------------------------------------------------------------
-local LV_MARK_W = 28    -- width of the [x] column
+local LV_MARK_W = 22    -- width of the mark column
+-- The presenter's entry mark ("x" done, ">" current, " " waiting) -> step-row icon.
+local LV_MARK = { ["x"] = "done", [">"] = "active", [" "] = "pending" }
 local LV_SUB_X = 10     -- indent of the lines under an entry
 
 local function newLevelingRow(parent)
 	local fr = CreateFrame("Frame", nil, parent)
-	fr.mark = fr:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	fr.mark:SetPoint("TOPLEFT", 0, -1)
+	fr.mark = fr:CreateTexture(nil, "ARTWORK")
 	fr.text = fr:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	fr.text:SetJustifyH("LEFT"); fr.text:SetWordWrap(true)
 	fr.right = fr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -941,14 +942,19 @@ end
 -- Fill one row from its spec { mark?, text, right?, sub?, color, item?, entry?, gap? };
 -- returns the height it takes (a spec with `gap` starts with some space above it).
 local function configLevelingRow(fr, spec, y, width, size)
-	for _, fs in ipairs({ fr.mark, fr.text }) do setFontSize(fs, size) end
+	setFontSize(fr.text, size)
 	setFontSize(fr.right, size - 1); setFontSize(fr.sub, size - 1)
 	local c = spec.color
 	local top = spec.gap and 10 or 0
 	local indent = spec.mark and LV_MARK_W or 0
 
-	fr.mark:ClearAllPoints(); fr.mark:SetPoint("TOPLEFT", 0, -1 - top)
-	fr.mark:SetText(spec.mark or ""); fr.mark:SetTextColor(c[1], c[2], c[3])
+	local icon = spec.mark and LV_MARK[spec.mark]
+	fr.mark:SetShown(icon ~= nil)
+	if icon then
+		fr.mark:ClearAllPoints(); fr.mark:SetPoint("TOPLEFT", 2, -1 - top)
+		fr.mark:SetTexture(MARK[icon]); fr.mark:SetSize(size + 1, size + 1)
+		fr.mark:SetAlpha(icon == "pending" and 0.5 or 1)
+	end
 	-- The current craft entry keeps room at its right end for the Craft button.
 	local reserve = spec.reserve or 0
 	fr.right:ClearAllPoints(); fr.right:SetPoint("TOPRIGHT", -2 - reserve, -2 - top)
@@ -1012,7 +1018,7 @@ local function levelingRowSpecs(lv)
 		if e.missingText then sub[#sub + 1] = "|cffffbd42" .. e.missingText .. "|r" end
 		if e.note and e.note ~= "" then sub[#sub + 1] = "note: " .. e.note end
 		specs[#specs + 1] = {
-			mark = "[" .. e.mark .. "]",
+			mark = e.mark,
 			text = e.text .. (e.label and ("  |cff8c8c93" .. e.label .. "|r") or ""),   -- the trainer, beside the text
 			right = #right > 0 and table.concat(right, "  ") or nil,
 			sub = #sub > 0 and table.concat(sub, "\n") or nil,
