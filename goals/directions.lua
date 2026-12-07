@@ -9,6 +9,9 @@ ns = ns or {}
 --   here    = { instance = <map id|nil>, point = <point|nil> }
 --   point   = { inst = <number>, x = <yards>, y = <yards> }
 --   resolve = function(at) -> point | nil   (nil: the client cannot place `at`)
+--   canPlace = function(at) -> boolean      (optional: false when the client refuses a user
+--             waypoint on the map of `at`. Target choice skips those locations; nil means
+--             every location can be placed.)
 --   target  = { index = <step index|nil>, at = <at> }   (index nil: goal-level at)
 --   route   = { goalId, target, leg, reached }   (leg is the list Directions.plan returns)
 --   reached = { [stepIndex] = true, at = true }   the locations this route has arrived at
@@ -79,19 +82,26 @@ local function reachedKey(target)
 	return target.index or GOAL_KEY
 end
 
--- The open targets whose location this route has not reached.
-local function unreachedTargets(goal, entry, unsupported, reached)
+local function placeable(at, canPlace)
+	return canPlace == nil or canPlace(at)
+end
+
+-- The open targets whose location this route has not reached and the client can mark.
+local function unreachedTargets(goal, entry, unsupported, reached, canPlace)
 	local targets = {}
 	for _, target in ipairs(Directions.openTargets(goal, entry, unsupported)) do
-		if not (reached and reached[reachedKey(target)]) then targets[#targets + 1] = target end
+		if not (reached and reached[reachedKey(target)]) and placeable(target.at, canPlace) then
+			targets[#targets + 1] = target
+		end
 	end
 	return targets
 end
 
--- `reached` is optional: the locations to skip (see the header).
-function Directions.pickTarget(goal, entry, unsupported, here, resolve, stepIndex, reached)
+-- `reached` and `canPlace` are optional: the locations to skip and the locations the
+-- client cannot mark (see the header).
+function Directions.pickTarget(goal, entry, unsupported, here, resolve, stepIndex, reached, canPlace)
 	resolve = Directions.memoize(resolve)
-	local open = unreachedTargets(goal, entry, unsupported, reached)
+	local open = unreachedTargets(goal, entry, unsupported, reached, canPlace)
 	if stepIndex then
 		for _, target in ipairs(open) do
 			if target.index == stepIndex then
@@ -102,7 +112,7 @@ function Directions.pickTarget(goal, entry, unsupported, here, resolve, stepInde
 		return nil
 	end
 	if #open == 0 then
-		if entry.at and not (reached and reached[GOAL_KEY])
+		if entry.at and not (reached and reached[GOAL_KEY]) and placeable(entry.at, canPlace)
 			and not Directions.arrived(entry.at, here, resolve) then
 			return { at = entry.at }
 		end
@@ -135,9 +145,9 @@ end
 -- no open step has a location it has not reached and the player is not standing at
 -- (D3 uses the goal-level at last). A location under the player is not a place to
 -- guide to: picking again would skip it and end the route.
-local function stillOpen(target, goal, entry, unsupported, here, resolve, reached)
+local function stillOpen(target, goal, entry, unsupported, here, resolve, reached, canPlace)
 	if target.index == nil then
-		for _, open in ipairs(unreachedTargets(goal, entry, unsupported, reached)) do
+		for _, open in ipairs(unreachedTargets(goal, entry, unsupported, reached, canPlace)) do
 			if not Directions.arrived(open.at, here, resolve) then return false end
 		end
 		return true
@@ -215,17 +225,17 @@ function Directions.stepControl(step, unsupported)
 		and not Directions.isUnsupported(step.index, unsupported or {})
 end
 
-function Directions.advance(route, goal, entry, unsupported, here, resolve)
+function Directions.advance(route, goal, entry, unsupported, here, resolve, canPlace)
 	resolve = Directions.memoize(resolve)
 	local target = route.target
 	local reached = route.reached or {}
 	if resultsPending(entry, unsupported) then return route end
 	local arrived = Directions.arrived(target.at, here, resolve)
-	if stillOpen(target, goal, entry, unsupported, here, resolve, reached) and not arrived then
+	if stillOpen(target, goal, entry, unsupported, here, resolve, reached, canPlace) and not arrived then
 		return route
 	end
 	if arrived then reached = withReached(reached, target) end
-	local nextTarget = Directions.pickTarget(goal, entry, unsupported, here, resolve, nil, reached)
+	local nextTarget = Directions.pickTarget(goal, entry, unsupported, here, resolve, nil, reached, canPlace)
 	if not nextTarget then return nil end
 	return {
 		goalId = route.goalId,

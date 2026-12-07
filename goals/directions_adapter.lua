@@ -98,6 +98,11 @@ function Adapter.resolve(at)
 	return { inst = inst, x = pos.x, y = pos.y }
 end
 
+-- Whether the client takes a user waypoint on the map of a location (D6).
+function Adapter.canPlace(at)
+	return C_Map.CanSetUserWaypointOnMap(at.map) == true
+end
+
 function Adapter.arrivedNow(at)
 	return Directions.arrived(at, Adapter.here(), Adapter.resolve)
 end
@@ -245,8 +250,9 @@ end
 
 -- Guide to the open location of a goal, or to one step. false and a reason when there
 -- is none: "none" (no open location) or "map" (the game cannot put a waypoint on the
--- map of the location). A route that is active is replaced only when this finds a
--- target (D4). The locations the player stands at are marked reached: the route does
+-- map of any open location). A location on a map that refuses a waypoint is skipped,
+-- so "map" means open locations exist and none can be placed. A route that is active
+-- is replaced only when this finds a target (D4). The locations the player stands at are marked reached: the route does
 -- not lead back to the spot it started from (B10).
 function Adapter.start(goalId, stepIndex)
 	local goal, entry, unsupported = context(goalId)
@@ -254,9 +260,12 @@ function Adapter.start(goalId, stepIndex)
 	local here = Adapter.here()
 	local resolve = Directions.memoize(Adapter.resolve)
 	local reached = Directions.arrivedLocations(goal, entry, unsupported, here, resolve)
-	local target = Directions.pickTarget(goal, entry, unsupported, here, resolve, stepIndex, reached)
-	if not target then return false, "none" end
-	if not C_Map.CanSetUserWaypointOnMap(target.at.map) then return false, "map" end
+	local target = Directions.pickTarget(goal, entry, unsupported, here, resolve, stepIndex, reached, Adapter.canPlace)
+	if not target then
+		-- Nothing placeable. If a target exists once the map rule is ignored, the map is the reason.
+		local any = Directions.pickTarget(goal, entry, unsupported, here, resolve, stepIndex, reached)
+		return false, any and "map" or "none"
+	end
 	route = {
 		goalId = goalId,
 		target = target,
@@ -287,7 +296,7 @@ function Adapter.tick()
 	if not goal then return Adapter.stop() end
 	local here = Adapter.here()
 	local resolve = Directions.memoize(Adapter.resolve)
-	local nextRoute = Directions.advance(route, goal, entry, unsupported, here, resolve)
+	local nextRoute = Directions.advance(route, goal, entry, unsupported, here, resolve, Adapter.canPlace)
 	local snap = arrivalSnapshot(goal, entry, here, resolve)
 	local moved = not sameSnapshot(snap, arrivals)
 	arrivals = snap

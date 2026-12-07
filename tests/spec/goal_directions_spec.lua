@@ -170,6 +170,45 @@ describe("Directions.pickTarget", function()
 		local t = D.pickTarget(goal, entry, {}, here(1, 0, 0), resolve, nil)
 		assert.equal(1, t.index)
 	end)
+
+	-- canPlace(at): the client can put a user waypoint on the map of `at`. Map 11 refuses.
+	local function canPlace(at) return at.map ~= 11 end
+
+	it("canPlace: skips a target on a map that refuses a waypoint, even the closest one", function()
+		local entry = entryOf({
+			{ index = 1, at = loc(11, 2000, 2000) },
+			{ index = 2, at = loc(10, 9000, 9000) },
+		})
+		assert.equal(1, D.pickTarget(goal, entry, {}, here(1, 0, 0), resolve, nil, nil).index)
+		assert.equal(2, D.pickTarget(goal, entry, {}, here(1, 0, 0), resolve, nil, nil, canPlace).index)
+	end)
+
+	it("canPlace: returns nil when every open target is on a map that refuses a waypoint", function()
+		local entry = entryOf({
+			{ index = 1, at = loc(11, 100, 100) },
+			{ index = 2, at = loc(11, 9000, 9000) },
+		})
+		assert.is_nil(D.pickTarget(goal, entry, {}, here(1, 0, 0), resolve, nil, nil, canPlace))
+	end)
+
+	it("canPlace: a requested step on a map that refuses a waypoint is not a target", function()
+		local entry = entryOf({
+			{ index = 1, at = loc(10, 2000, 2000) },
+			{ index = 2, at = loc(11, 9000, 9000) },
+		})
+		assert.is_nil(D.pickTarget(goal, entry, {}, here(1, 0, 0), resolve, 2, nil, canPlace))
+		assert.equal(1, D.pickTarget(goal, entry, {}, here(1, 0, 0), resolve, 1, nil, canPlace).index)
+	end)
+
+	it("canPlace: the goal-level at takes over when every open step is refused, if it can be placed", function()
+		local steps = { { index = 1, at = loc(11, 2000, 2000) } }
+		local placeable = entryOf(steps, loc(10, 4000, 4000))
+		local t = D.pickTarget(goal, placeable, {}, here(1, 0, 0), resolve, nil, nil, canPlace)
+		assert.is_nil(t.index)
+		assert.same(loc(10, 4000, 4000), t.at)
+		local refused = entryOf(steps, loc(11, 4000, 4000))
+		assert.is_nil(D.pickTarget(goal, refused, {}, here(1, 0, 0), resolve, nil, nil, canPlace))
+	end)
 end)
 
 describe("Directions.arrived", function()
@@ -307,6 +346,39 @@ describe("Directions.advance", function()
 		local route = { goalId = "g1", target = { at = at }, leg = D.plan({ at = at }, "Goal One") }
 		assert.equal(route, D.advance(route, goal, entry, {}, here(2, 0, 0), resolve))
 		assert.is_nil(D.advance(route, goal, entry, {}, here(2, 400, 400), resolve))
+	end)
+
+	-- canPlace(at): map 11 refuses a user waypoint.
+	local function canPlace(at) return at.map ~= 11 end
+
+	it("canPlace: skips a later target on a map that refuses a waypoint", function()
+		local entry = entryOf({
+			{ index = 1, at = loc(10, 1000, 1000), done = true },
+			{ index = 2, at = loc(11, 2000, 2000), label = "Refused" },
+			{ index = 3, at = loc(10, 9000, 9000), label = "Placeable" },
+		})
+		local route = routeTo({ index = 1, at = loc(10, 1000, 1000) })
+		local nextRoute = D.advance(route, goal, entry, {}, here(1, 0, 0), resolve, canPlace)
+		assert.equal(3, nextRoute.target.index)
+		assert.equal("Placeable", nextRoute.leg[1].text)
+	end)
+
+	it("canPlace: ends the route when every remaining open target is on a map that refuses a waypoint", function()
+		local entry = entryOf({
+			{ index = 1, at = loc(10, 1000, 1000), done = true },
+			{ index = 2, at = loc(11, 2000, 2000) },
+		})
+		local route = routeTo({ index = 1, at = loc(10, 1000, 1000) })
+		assert.is_nil(D.advance(route, goal, entry, {}, here(1, 0, 0), resolve, canPlace))
+	end)
+
+	it("canPlace: a goal-level route stays while the open steps are all on refused maps", function()
+		local at = loc(10, 4000, 4000)
+		local entry = entryOf({ { index = 1, at = loc(11, 5000, 5000) } }, at)
+		local route = { goalId = "g1", target = { at = at }, leg = D.plan({ at = at }, "Goal One"), reached = {} }
+		assert.equal(route, D.advance(route, goal, entry, {}, here(1, 0, 0), resolve, canPlace))
+		-- Without the predicate it gives way to the step, as before.
+		assert.equal(1, D.advance(route, goal, entry, {}, here(1, 0, 0), resolve).target.index)
 	end)
 end)
 
@@ -1038,6 +1110,33 @@ describe("DirectionsAdapter", function()
 			assert.same({ game.tomtom.added[2] }, { game.tomtom.removed[2] })
 			assert.equal(0, liveTimers(mock))
 		end)
+
+		it("start skips a nearer target on a map that refuses a waypoint", function()
+			local ns, _, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installGoal(ns, "g1", { { at = loc(11, 1000, 1000) }, { at = loc(10, 9000, 9000) } })
+			game.unsettable[11] = true
+			assert.is_true(A.start("g1"))
+			assert.equal(2, A.active().target.index)
+			assert.equal(10, game.waypoint.uiMapID)
+		end)
+
+		it("start says map only when open targets exist and every one is on a refusing map", function()
+			local ns, _, game, env = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installGoal(ns, "g1", { { at = loc(11, 1000, 1000) }, { at = loc(11, 9000, 9000) }, { real = true } })
+			game.unsettable[11] = true
+			local ok, why = A.start("g1")
+			assert.is_false(ok)
+			assert.equal("map", why)
+			-- A refusing map whose step is done leaves nothing to guide to: none, not map.
+			env.done["g1:1"], env.done["g1:2"] = true, true
+			ok, why = A.start("g1")
+			assert.is_false(ok)
+			assert.equal("none", why)
+		end)
 	end)
 
 	describe("tick", function()
@@ -1220,6 +1319,46 @@ describe("DirectionsAdapter", function()
 			game.instanceType, game.instanceID = "raid", 631
 			mock.advance(0.5)
 			assert.equal(2, A.active().target.index)
+		end)
+
+		it("tick skips a later target on a map that refuses a waypoint and keeps the marker", function()
+			local ns, mock, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installGoal(ns, "g1", {
+				{ at = loc(10, 1000, 1000), label = "First" },
+				{ at = loc(11, 2000, 2000), label = "Refused" },
+				{ at = loc(10, 9000, 9000), label = "Placeable" },
+			})
+			game.unsettable[11] = true
+			assert.is_true(A.start("g1"))
+			game.player = { x = 100, y = 100, inst = 1 }   -- at the first location
+			mock.advance(0.5)
+			assert.equal(3, A.active().target.index)
+			assert.equal("Placeable", A.active().leg[1].text)
+			assert.equal(10, game.waypoint.uiMapID)
+			assert.equal(0.9, game.waypoint.position.x)
+			assert.is_true(game.superTracked)
+			assert.equal(0, game.clearCalls)
+		end)
+
+		it("tick ends the route and clears the marker when every open target is on a refusing map", function()
+			local ns, mock, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installTomTom(game)
+			installGoal(ns, "g1", { { at = loc(10, 1000, 1000) }, { at = loc(11, 9000, 9000) } })
+			game.unsettable[11] = true
+			assert.is_true(A.start("g1"))
+			assert.equal(1, A.active().target.index)
+			game.player = { x = 100, y = 100, inst = 1 }   -- at the first location
+			mock.advance(0.5)
+			assert.is_nil(A.active())
+			assert.is_nil(game.waypoint)
+			assert.is_false(game.superTracked)
+			assert.equal(1, #game.tomtom.removed)
+			assert.equal(0, liveTimers(mock))
+			assert.same({}, registeredEvents(mock))
 		end)
 	end)
 
