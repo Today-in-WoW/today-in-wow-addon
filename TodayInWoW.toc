@@ -43,6 +43,7 @@ core\export.lua
 goals\registry.lua
 goals\codec.lua
 goals\leveling_plan.lua
+goals\leveling_reader.lua
 goals\store.lua
 goals\sync.lua
 goals\engine.lua
