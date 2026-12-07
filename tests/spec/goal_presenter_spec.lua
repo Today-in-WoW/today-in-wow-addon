@@ -1606,6 +1606,31 @@ describe("leveling goal display", function()
 			assert.is_nil(lib.pinned[1].leveling.current)
 		end)
 
+		it("routeAt is the current entry's spot, with its label (or its text) for Directions", function()
+			local ns, mock = lvHarness()
+			local goal = levelingGoal()
+			local AT = { map = 1453, x = 5330, y = 8150 }
+			goal.route[2].at = AT                  -- Linen Belt to 40: the current entry
+			goal.route[3].at = { map = 1453, x = 1, y = 1 }
+			start(ns, mock, goal)
+			local entry = ns.Goals.Presenter.goalEntryFor({}, ID)
+			assert.same({ index = 2, at = AT, label = "Linen Belt to 40" }, entry.routeAt)
+			goal = levelingGoal(); goal.rev = 2
+			goal.route[2].at = AT; goal.route[2].label = "Trainer (Stormwind)"
+			assert.equal("updated", ns.Goals.Store.install(goal))
+			ns.Goals.Engine.Start(); mock.advance(1)
+			assert.equal("Trainer (Stormwind)", ns.Goals.Presenter.goalEntryFor({}, ID).routeAt.label)
+		end)
+
+		it("routeAt is nil when the current entry has no spot", function()
+			local ns, mock = lvHarness()
+			local goal = levelingGoal()
+			goal.route[3].at = { map = 1453, x = 5330, y = 8150 }   -- a waiting entry only
+			start(ns, mock, goal)
+			assert.is_nil(ns.Goals.Presenter.goalEntryFor({}, ID).routeAt)
+			assert.is_nil(ns.Goals.Presenter.pinned({}).goals[1].routeAt)
+		end)
+
 		it("a goal without kind has no leveling field", function()
 			local ns = lvHarness()
 			ns.Goals.Store.install(gCrests()); ns.Goals.Store.setPinned("g:crests", true)

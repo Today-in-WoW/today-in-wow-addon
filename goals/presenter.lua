@@ -253,6 +253,8 @@ end
 -- Goal-level done completes the goal "regardless of per-character step state"
 -- (§2): when true, steps render struck (result forced done) so a done goal isn't
 -- an active checklist under a 1/1 header. nextAlt is added by the caller.
+local routeTarget   -- a leveling goal's current route spot; defined with the leveling display below
+
 local function goalEntry(goal, rows, goalDone, doneResult)
 	local agg = aggregate(effectiveResults(goal.id, rows), currentEligible(goal), goalDone)
 	-- A leveling goal has no steps: its count is the skill (143 / 300), as in the matrix.
@@ -282,6 +284,7 @@ local function goalEntry(goal, rows, goalDone, doneResult)
 		progress = agg.progress, max = agg.max,
 		steps = steps,
 		allHidden = allHidden(rows),   -- §3a: every step showif-hidden right now
+		routeAt = goal.kind == "leveling" and routeTarget(goal) or nil,
 	}
 end
 
@@ -390,6 +393,24 @@ end
 
 local function levelText(e)
 	return e.needsLevel and ("needs level " .. e.needsLevel) or nil
+end
+
+-- The spot of a leveling goal's current route entry, for Directions:
+-- { index = <route index>, at, label } with label the entry's label (the trainer or
+-- vendor) or else its text. nil with no plan, a complete goal, or a current entry
+-- without `at`.
+routeTarget = function(goal)
+	local Engine = ns.Goals.Engine
+	local vm = Engine and Engine.levelingView and Engine.levelingView(goal.id)
+	if not (vm and vm.current) or vm.complete then return nil end
+	for _, e in ipairs(vm.entries) do
+		if e.index == vm.current then
+			if not e.at then return nil end
+			local text, label = entryText(e)
+			return { index = e.index, at = e.at, label = label or text }
+		end
+	end
+	return nil
 end
 
 -- The pinned section: the header and the entry that is current now, nothing else.
@@ -594,12 +615,13 @@ end
 
 -- The current character's entry for ONE installed goal, as the pinned panel and
 -- the goals window build it (same aggregate, same step list). nil when the goal
--- is not installed or flatVM holds no row for it.
+-- is not installed, or flatVM holds no row for it and it is not a leveling goal
+-- (which has no steps, so no rows).
 function Presenter.goalEntryFor(flatVM, goalId)
 	local rec = ns.Goals.Store.get(goalId)
 	if not rec then return nil end
 	local rows = groupByGoal(flatVM)[goalId]
-	if not rows then return nil end
+	if not rows and rec.goal.kind ~= "leveling" then return nil end
 	return goalEntry(rec.goal, rows, goalLevelDone(rec.goal))
 end
 

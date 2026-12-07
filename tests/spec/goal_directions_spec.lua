@@ -1618,6 +1618,48 @@ describe("Directions.openTargets with an unevaluated step", function()
 	end)
 end)
 
+-- A leveling goal has no steps. The presenter puts the spot of its current route entry on
+-- the entry as routeAt = { index, at, label }, and Directions guides to it like a step.
+describe("Directions with a leveling goal's current route entry", function()
+	local D
+	before_each(function() D = loadDirections() end)
+	local AT = loc(10, 5000, 5000)
+	local function levelingEntry(routeAt)
+		return { id = "g1", steps = {}, routeAt = routeAt }
+	end
+
+	it("is an open target, labelled with the entry's label", function()
+		local entry = levelingEntry({ index = 14, at = AT, label = "Georgio Bolero (Stormwind)" })
+		local open = D.openTargets(goal, entry, {})
+		assert.equal(1, #open)
+		assert.equal(14, open[1].index)
+		assert.same(AT, open[1].at)
+		local t = D.pickTarget(goal, entry, {}, here(1, 10, 10), resolve, nil)
+		assert.equal(14, t.index)
+		assert.equal("Georgio Bolero (Stormwind)", D.labelFor(goal, entry, t))
+	end)
+
+	it("offers Directions and Show all", function()
+		local c = D.controls(levelingEntry({ index = 14, at = AT, label = "x" }), nil, true)
+		assert.equal("start", c.goal)
+		assert.is_true(c.showAll)
+		assert.is_nil(D.controls(levelingEntry(nil), nil, true).goal)
+	end)
+
+	it("moves to the next entry's spot when the plan moves on, and ends when it has none", function()
+		local first = levelingEntry({ index = 14, at = AT, label = "Trainer" })
+		local route = D.advance({ goalId = "g1", target = { index = 14, at = AT }, leg = {}, reached = {} },
+			goal, first, {}, here(1, 10, 10), resolve)
+		assert.equal(14, route.target.index)
+		local NEXT = loc(10, 9000, 9000)
+		local moved = D.advance(route, goal, levelingEntry({ index = 16, at = NEXT, label = "Vendor" }),
+			{}, here(1, 10, 10), resolve)
+		assert.equal(16, moved.target.index)
+		assert.equal("Vendor", moved.leg[1].text)
+		assert.is_nil(D.advance(moved, goal, levelingEntry(nil), {}, here(1, 10, 10), resolve))
+	end)
+end)
+
 describe("Directions.controls", function()
 	local D = loadDirections()
 	local AT = loc(10, 1000, 1000)

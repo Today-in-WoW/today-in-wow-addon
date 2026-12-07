@@ -63,6 +63,11 @@ function Directions.openTargets(_, entry, unsupported)
 			targets[#targets + 1] = { index = step.index, at = step.at }
 		end
 	end
+	-- A leveling goal has no steps: its current route entry's spot (presenter routeAt) is
+	-- its one step target, keyed by the route index. It changes when the plan moves on.
+	if entry.routeAt then
+		targets[#targets + 1] = { index = entry.routeAt.index, at = entry.routeAt.at }
+	end
 	return targets
 end
 
@@ -140,6 +145,7 @@ function Directions.labelFor(goal, entry, target)
 	for _, step in ipairs(entry.steps) do
 		if step.index == target.index then return step.label end
 	end
+	if entry.routeAt and entry.routeAt.index == target.index then return entry.routeAt.label end
 end
 
 -- A step target stays while the step is open. The goal-level target stays only while
@@ -203,7 +209,7 @@ end
 --   showAll = TomTom is loaded and an open step has a location (D7)
 function Directions.controls(entry, route, tomtom, unsupported)
 	unsupported = unsupported or {}
-	local located = entry.at ~= nil
+	local located = entry.at ~= nil or entry.routeAt ~= nil
 	for _, step in ipairs(entry.steps) do
 		if step.at and not Directions.isUnsupported(step.index, unsupported) then located = true end
 	end
