@@ -48,6 +48,36 @@ local function harness()
 	return ns
 end
 
+-- A plain copy of a goal table: Codec.validateGoal rewrites `recipes` in place.
+local function deepCopy(t)
+	if type(t) ~= "table" then return t end
+	local out = {}
+	for k, v in pairs(t) do out[k] = deepCopy(v) end
+	return out
+end
+
+-- A goal with steps: v1, or v2 exactly when a step carries a §3a `showif` condition (the
+-- same rule the site's editor derives the version from), at least one step, all supported.
+local function assertSoundStepGoal(R, g)
+	local gated = false
+	for _, s in ipairs(g.steps or {}) do
+		if s.showif then gated = true; break end
+	end
+	assert.equal(gated and 2 or 1, g.v, tostring(g.id) .. ": schema version")
+	assert.is_truthy(g.name and g.name ~= "", g.id .. ": name")
+	assert.is_truthy(g.scope == "account" or g.scope == "perchar", g.id .. ": scope")
+	assert.is_truthy(g.steps and #g.steps >= 1, g.id .. ": needs a step")
+	assert.same({}, R.unsupportedSteps(g), g.id .. ": unsupported steps")
+end
+
+-- A leveling goal (v3) has no steps: its route and recipes pass the codec's own check, the one
+-- the import box and the site sync run.
+local function assertSoundLevelingGoal(ns, g)
+	assert.equal(3, g.v, g.id .. ": schema version")
+	local ok, err = ns.Goals.Codec.validateGoal(deepCopy(g))
+	assert.is_true(ok, g.id .. ": " .. tostring(err))
+end
+
 -- First shipped entry, or nil when the shipped catalog holds no goals (the
 -- Forever catalog is empty until a Forever goal ships on the site).
 local function firstEntry(ns)
@@ -112,23 +142,18 @@ describe("Catalog", function()
 	it("every catalog goal is structurally sound and fully supported", function()
 		local ns = harness()
 		local R = ns.Goals.Registry
+		assert(loadfile("goals/codec.lua"))("TiW", ns)
 		local seen = {}
 		for _, e in ipairs(ns.Goals.Catalog.entries()) do
 			local g = e.goal
-			-- v1, or v2 exactly when a step carries a §3a `showif` condition —
-			-- the same rule the site's editor derives the version from.
-			local gated = false
-			for _, s in ipairs(g.steps or {}) do
-				if s.showif then gated = true; break end
-			end
-			assert.equal(gated and 2 or 1, g.v, tostring(g.id) .. ": schema version")
 			assert.is_string(g.id)
 			assert.is_false(seen[g.id] == true, "duplicate id: " .. tostring(g.id))
 			seen[g.id] = true
-			assert.is_truthy(g.name and g.name ~= "", g.id .. ": name")
-			assert.is_truthy(g.scope == "account" or g.scope == "perchar", g.id .. ": scope")
-			assert.is_truthy(g.steps and #g.steps >= 1, g.id .. ": needs a step")
-			assert.same({}, R.unsupportedSteps(g), g.id .. ": unsupported steps")
+			if g.kind == "leveling" then
+				assertSoundLevelingGoal(ns, g)
+			else
+				assertSoundStepGoal(R, g)
+			end
 			if g.done then
 				assert.is_true(R.validate(g.done.evaluator, g.done.params), g.id .. ": done invalid")
 			end
@@ -271,12 +296,13 @@ end
 -- Temp files written by buildFromFixture; the describe block removes them.
 local built = {}
 
--- Run tools/build_catalog.py over the fixture for `game`; return the output path.
-local function buildFromFixture(game)
+-- Run tools/build_catalog.py over the fixture (FIXTURE unless given) for `game`; return the
+-- output path.
+local function buildFromFixture(game, fixture)
 	local dir = os.getenv("TEMP") or os.getenv("TMPDIR") or "/tmp"
-	local out = dir .. "/tiw_catalog_" .. game .. "_" .. os.time() .. ".lua"
+	local out = dir .. "/tiw_catalog_" .. game .. "_" .. #built .. "_" .. os.time() .. ".lua"
 	built[#built + 1] = out
-	local p = assert(io.popen(python() .. ' tools/build_catalog.py --file ' .. FIXTURE ..
+	local p = assert(io.popen(python() .. ' tools/build_catalog.py --file ' .. (fixture or FIXTURE) ..
 		' --game ' .. game .. ' --out "' .. out .. '" 2>&1'))
 	local log = p:read("*a")
 	p:close()
@@ -361,5 +387,24 @@ describe("one catalog per game", function()
 		assert.equal("endgame", vm.buckets[1].key)
 		assert.equal(1, vm.buckets[1].total)
 		assert.equal("forever-fixture-honor", vm.byBucket.endgame[1].id)
+	end)
+
+	-- A shipped leveling goal comes through catalog-export with its recipe keys as JSON
+	-- strings (tests/fixtures/catalog_export_forever_leveling.json, cut from First Aid 1-300).
+	it("a leveling goal built into the Forever catalog passes the codec, installs, lists and plans", function()
+		local out = buildFromFixture("forever", "tests/fixtures/catalog_export_forever_leveling.json")
+		local ns = loadFor("forever", { "goals/registry.lua", "goals/store.lua", "goals/codec.lua",
+			"goals/leveling_plan.lua", out, "goals/presenter.lua" })
+		local goal = ns.Goals.Catalog.goal("forever-fixture-first-aid")
+		assert.equal("leveling", goal.kind)
+		assert.is_table(goal.recipes["3275"])
+		assertSoundLevelingGoal(ns, goal)   -- the check the shipped-catalog test runs on a leveling goal
+		assert.equal("installed", ns.Goals.Store.install(goal))
+		local vm = ns.Goals.Presenter.catalog()
+		assert.equal("professions", vm.buckets[1].key)
+		assert.equal(1, vm.buckets[1].imported)
+		local plan = ns.Goals.LevelingPlan.plan(goal.route, goal.recipes,
+			{ skill = 1, max = 75, known = {}, level = 60, faction = "H" }, {}, {})
+		assert.equal(3, plan.current)   -- Linen Bandage to 40, after the Horde Apprentice rank
 	end)
 end)

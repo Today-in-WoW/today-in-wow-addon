@@ -1,0 +1,107 @@
+{
+  "data": {
+    "activities": [
+      {
+        "key": "professions",
+        "label": "Professions",
+        "icon": "Interface\\Icons\\INV_Misc_Note_01",
+        "description": "Profession leveling routes.",
+        "sort": 1
+      }
+    ],
+    "goals": [
+      {
+        "definition": {
+          "v": 3,
+          "id": "forever-fixture-first-aid",
+          "rev": 1,
+          "desc": "Level First Aid from 1 to 300 with bandages. The route adapts the wow-professions.com Forever First Aid guide. First Aid takes no profession slot, so every character can learn it. The notes name the healing potion alternatives, which use herbs instead of cloth.",
+          "done": {
+            "params": {
+              "amount": 75,
+              "profession": 129
+            },
+            "evaluator": "skill"
+          },
+          "icon": "spell_holy_sealofsacrifice",
+          "kind": "leveling",
+          "name": "Forever fixture: First Aid",
+          "route": [
+            {
+              "cap": 75,
+              "note": "Also Michelle Belle (Goldshire inn, upstairs), Thamner Pol (Kharanos), Byancie (Dolanaar), and on Zephras Isle Melasa Fairmend (Valanaar) and Naleeia Tattermend (Shen'dar Village). Potion alternative for 1-75: Minor Healing Potion (Peacebloom, Mild Spices, Empty Vial).",
+              "type": "rank",
+              "label": "Shaina Fuller (Stormwind); Nissa Firestone (Ironforge); Dannelor (Darnassus)",
+              "spell": 3273,
+              "faction": "A"
+            },
+            {
+              "cap": 75,
+              "note": "Also Rawrk (Razor Hill barracks), Vira Younghoof (Bloodhoof Village inn), Nurse Neela (Brill inn), and on Zephras Isle Melasa Fairmend (Valanaar) and Naleeia Tattermend (Shen'dar Village). Potion alternative for 1-75: Minor Healing Potion (Peacebloom, Mild Spices, Empty Vial).",
+              "type": "rank",
+              "label": "Arnok (Orgrimmar); Mary Edras (Undercity); Pand Stonebinder (Thunder Bluff)",
+              "spell": 3273,
+              "faction": "H"
+            },
+            {
+              "to": 40,
+              "type": "craft",
+              "spell": 3275
+            },
+            {
+              "type": "learn",
+              "label": "First Aid trainer",
+              "spell": 3276
+            },
+            {
+              "to": 75,
+              "type": "craft",
+              "spell": 3276
+            }
+          ],
+          "scope": "perchar",
+          "steps": [],
+          "target": 75,
+          "recipes": {
+            "3275": {
+              "n": 1,
+              "out": 1251,
+              "grey": 60,
+              "yellow": 30,
+              "reagents": [
+                [
+                  2589,
+                  1
+                ]
+              ]
+            },
+            "3276": {
+              "n": 1,
+              "out": 2581,
+              "grey": 100,
+              "yellow": 50,
+              "reagents": [
+                [
+                  2589,
+                  2
+                ]
+              ]
+            }
+          },
+          "category": "Professions",
+          "profession": 129
+        },
+        "activity": "professions",
+        "expansion": "Classic",
+        "reward": [],
+        "cadence": [],
+        "tag": null,
+        "reward_text": null,
+        "fl_shipped": true,
+        "fl_popular": false,
+        "fl_published": true,
+        "sort": 0
+      }
+    ]
+  }
+}
