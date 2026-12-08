@@ -808,7 +808,8 @@ end
 --   buckets = { { key, label, icon, desc, total, imported }, ... },  -- sidebar order
 --   byBucket = { [key] = { { id, name, icon, desc, tag, reward, popular,
 --                            scope, require, imported }, ... } },     -- catalog order
--- }. `imported` = the goal id is in the Store; bucket counts aggregate it.
+-- }. `imported` = the goal id is in the Store; bucket counts aggregate it. A bucket that
+-- holds no goal of this game's catalog is left out (the Forever catalog fills few of them).
 function Presenter.catalog()
 	local Catalog = ns.Goals.Catalog
 	local buckets, byKey = {}, {}
@@ -835,12 +836,15 @@ function Presenter.catalog()
 		end
 	end
 
-	local byBucket = {}
+	local shown, byBucket = {}, {}
 	for _, b in ipairs(buckets) do
-		byBucket[b.key] = b.entries
+		if b.total > 0 then
+			byBucket[b.key] = b.entries
+			shown[#shown + 1] = b
+		end
 		b.entries = nil
 	end
-	return { buckets = buckets, byBucket = byBucket }
+	return { buckets = shown, byBucket = byBucket }
 end
 
 return ns
