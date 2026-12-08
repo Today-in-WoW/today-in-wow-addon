@@ -394,6 +394,29 @@ describe("one character key on Forever", function()
 		assert.equal(1, vm.buckets[1].total)
 		assert.equal("forever-fixture-honor", vm.byBucket.endgame[1].id)
 	end)
+
+	it("Browse catalog leaves out a category with no goal", function()
+		local ns, mock = boot("forever")
+		for _, f in ipairs({ "goals/registry.lua", "goals/store.lua", "goals/presenter.lua" }) do
+			assert(loadfile(f))("TodayInWoW", ns)
+		end
+		mock.fireEvent("ADDON_LOADED", "TodayInWoW")
+		ns.Goals.Catalog = {
+			buckets = function()
+				return { { key = "reputation", label = "Reputation" }, { key = "professions", label = "Professions" },
+				         { key = "mounts", label = "Mounts" } }
+			end,
+			entries = function()
+				return { { bucket = "professions", goal = { v = 3, id = "forever-tailoring-1-300",
+					name = "Tailoring 1-300", scope = "perchar" } } }
+			end,
+		}
+		local vm = ns.Goals.Presenter.catalog()
+		assert.equal(1, #vm.buckets)
+		assert.equal("professions", vm.buckets[1].key)
+		assert.is_nil(vm.byBucket.reputation)
+		assert.is_nil(vm.byBucket.mounts)
+	end)
 end)
 
 describe("Util.missingAPIs", function()

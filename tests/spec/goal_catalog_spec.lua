@@ -357,7 +357,7 @@ describe("one catalog per game", function()
 		local ns = loadFor("forever",
 			{ "goals/registry.lua", "goals/store.lua", out, "goals/presenter.lua" })
 		local vm = ns.Goals.Presenter.catalog()
-		assert.equal(2, #vm.buckets)
+		assert.equal(1, #vm.buckets)   -- the fixture's second bucket holds no goal, so it is left out
 		assert.equal("endgame", vm.buckets[1].key)
 		assert.equal(1, vm.buckets[1].total)
 		assert.equal("forever-fixture-honor", vm.byBucket.endgame[1].id)
