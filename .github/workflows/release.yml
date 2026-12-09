@@ -9,10 +9,19 @@ name: Release
 # secret (and no `## X-Curse-Project-ID:` in the .toc) the packager simply skips
 # CurseForge and still produces the zip + GitHub release. Add the secret + project ID
 # when the CurseForge page exists and tagging will start publishing there too.
+#
+# tag-catalog-release.yml also calls this workflow with a `tag` input. It must: a tag
+# pushed with the default GITHUB_TOKEN does not start the `push: tags` trigger below.
 on:
   push:
     tags:
       - "v*"
+  workflow_call:
+    inputs:
+      tag:
+        description: "Tag to package and release, e.g. v2.3.0"
+        required: true
+        type: string
 
 permissions:
   contents: write   # required for the default GITHUB_TOKEN to create the release
@@ -24,6 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.tag || github.ref }}   # the packager reads the version from the tag at HEAD
           fetch-depth: 0   # full history + tags so the packager can build the changelog
 
       - name: Package and release
