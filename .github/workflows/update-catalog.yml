@@ -55,17 +55,35 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
+      # The addon version lives only in git tags (the .toc says @project-version@), so
+      # the "bump" is the next tag: latest vX.Y.Z → vX.Y.(Z+1). tag-catalog-release.yml
+      # recomputes it at merge time, so a manual release in between cannot collide.
+      - name: Compute next version
+        if: steps.regen.outputs.changed == 'true'
+        id: version
+        run: |
+          latest=$(git ls-remote --tags --refs origin 'v*' | sed 's|.*refs/tags/||' \
+                   | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)
+          IFS=. read -r major minor patch <<< "${latest#v}"
+          next="v${major}.${minor}.$((patch + 1))"
+          echo "next=$next" >> "$GITHUB_OUTPUT"
+          echo "Latest $latest → next $next"
+
       - name: Open PR
         if: steps.regen.outputs.changed == 'true'
         uses: peter-evans/create-pull-request@v6
         with:
           branch: auto/catalog-update
           commit-message: "chore: regenerate goal catalog from DB"
-          title: "chore: regenerate goal catalog from DB"
+          title: "chore: regenerate goal catalog from DB (${{ steps.version.outputs.next }})"
           body: |
             Automated regeneration of `goals/catalog.lua` and
             `goals/catalog_forever.lua` from the Goal Repository DB via
             `GET /api/goals/catalog-export` and `?game=forever`
             (`tools/build_catalog.py`).
+
+            **Merging this PR releases `${{ steps.version.outputs.next }}`.**
+            `tag-catalog-release.yml` tags the merge commit with the next patch
+            version and runs the release workflow.
           labels: automated
           delete-branch: true
