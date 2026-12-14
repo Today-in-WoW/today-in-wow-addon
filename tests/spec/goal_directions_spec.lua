@@ -21,6 +21,11 @@ local function loc(map, x, y, enter)
 	return { map = map, x = x, y = y, enter = enter }
 end
 
+-- A location with a label, as one entry of a list `at`.
+local function named(label, map, x, y)
+	return { map = map, x = x, y = y, label = label }
+end
+
 -- A presenter-shaped entry; each step is { index, label?, done?, ignored?, at? }.
 local function entryOf(steps, at)
 	local out = { id = "g1", at = at, steps = {} }
@@ -209,6 +214,34 @@ describe("Directions.pickTarget", function()
 		local refused = entryOf(steps, loc(11, 4000, 4000))
 		assert.is_nil(D.pickTarget(goal, refused, {}, here(1, 0, 0), resolve, nil, nil, canPlace))
 	end)
+
+	it("canPlace: a step whose list at is on refused maps only is not a target (all refused)", function()
+		local entry = entryOf({ { index = 1, at = { loc(11, 100, 100), loc(11, 9000, 9000) } } })
+		assert.is_nil(D.pickTarget(goal, entry, {}, here(1, 0, 0), resolve, nil, nil, canPlace))
+		assert.is_nil(D.pickTarget(goal, entry, {}, here(1, 0, 0), resolve, 1, nil, canPlace))
+	end)
+
+	it("targets the nearest location of a step's list at, labelled with that location's label", function()
+		local list = { named("Far trainer", 10, 9000, 9000), named("Near trainer", 10, 1000, 1000) }
+		local entry = entryOf({ { index = 1, at = list, label = "Learn" } })
+		local t = D.pickTarget(goal, entry, {}, here(1, 0, 0), resolve, nil)
+		assert.equal(1, t.index)
+		assert.equal(list[2], t.at)
+		assert.equal("Near trainer", D.labelFor(goal, entry, t))
+		assert.equal(list[2], D.pickTarget(goal, entry, {}, here(1, 0, 0), resolve, 1).at)
+		-- A location with no label: the step label, as today.
+		local plain = entryOf({ { index = 1, at = { loc(10, 9000, 9000), loc(10, 1000, 1000) }, label = "Learn" } })
+		assert.equal("Learn", D.labelFor(goal, plain, D.pickTarget(goal, plain, {}, here(1, 0, 0), resolve, nil)))
+	end)
+
+	it("falls back to the nearest location of a goal-level list at", function()
+		local list = { named("Away", 20, 100, 100), named("Here", 10, 4000, 4000) }
+		local entry = entryOf({}, list)
+		local t = D.pickTarget(goal, entry, {}, here(1, 0, 0), resolve, nil)
+		assert.is_nil(t.index)
+		assert.equal(list[2], t.at)
+		assert.equal("Here", D.labelFor(goal, entry, t))
+	end)
 end)
 
 describe("Directions.arrived", function()
@@ -240,6 +273,79 @@ describe("Directions.arrived", function()
 	it("does not arrive when either point is missing", function()
 		assert.is_false(D.arrived(loc(10, 1000, 1000), here(nil), resolve))
 		assert.is_false(D.arrived(loc(99, 1000, 1000), here(1, 100, 100), resolve))
+	end)
+
+	it("arrives at a list at when the player is at any of its locations", function()
+		local list = { named("First", 10, 9000, 9000), named("Second", 20, 1000, 1000) }
+		assert.is_true(D.arrived(list, here(2, 100, 100), resolve))
+		assert.is_true(D.arrived(list, here(1, 900, 900), resolve))
+		assert.is_false(D.arrived(list, here(1, 100, 100), resolve))
+		assert.is_false(D.arrived(list, here(nil), resolve))
+	end)
+end)
+
+-- The closest location of an `at`: the rule in the multi-location design.
+describe("Directions.nearest", function()
+	local D
+	before_each(function() D = loadDirections() end)
+
+	-- canPlace(at): map 11 refuses a user waypoint.
+	local function canPlace(at) return at.map ~= 11 end
+
+	it("locations gives the list of an at", function()
+		local one = loc(10, 1000, 1000)
+		assert.same({ one }, D.locations(one))
+		assert.equal(one, D.locations(one)[1])
+		local list = { loc(10, 1, 1), loc(20, 2, 2) }
+		assert.equal(list[1], D.locations(list)[1])
+		assert.equal(list[2], D.locations(list)[2])
+		assert.equal(2, #D.locations(list))
+	end)
+
+	it("picks the closest location on the player's inst over one earlier in the list", function()
+		local list = {
+			named("Far", 10, 9000, 9000),
+			named("Other inst", 20, 10, 10),
+			named("Near", 11, 2000, 2000),
+		}
+		assert.equal(list[3], D.nearest(list, here(1, 0, 0), resolve))
+	end)
+
+	it("keeps list order on a distance tie", function()
+		local list = { named("A", 10, 3000, 1000), named("B", 10, 1000, 3000) }
+		assert.equal(list[1], D.nearest(list, here(1, 100, 100), resolve))
+	end)
+
+	it("returns the first location when none is on the player's inst", function()
+		local list = { named("Unplaceable", 99, 100, 100), named("Inst 2", 20, 100, 100) }
+		assert.equal(list[1], D.nearest(list, here(1, 0, 0), resolve))
+	end)
+
+	it("returns the first location when the player has no point", function()
+		local list = { named("Far", 10, 9000, 9000), named("Near", 10, 100, 100) }
+		assert.equal(list[1], D.nearest(list, here(nil), resolve))
+	end)
+
+	it("drops the locations canPlace refuses", function()
+		local list = { named("Refused", 11, 100, 100), named("Placeable", 10, 9000, 9000) }
+		assert.equal(list[2], D.nearest(list, here(1, 0, 0), resolve, canPlace))
+		assert.equal(list[2], D.nearest(list, here(nil), resolve, canPlace))
+		assert.equal(list[1], D.nearest(list, here(1, 0, 0), resolve))
+	end)
+
+	it("returns nil when canPlace refuses every location", function()
+		local list = { named("A", 11, 100, 100), named("B", 11, 9000, 9000) }
+		assert.is_nil(D.nearest(list, here(1, 0, 0), resolve, canPlace))
+		assert.is_nil(D.nearest(loc(11, 100, 100), here(1, 0, 0), resolve, canPlace))
+	end)
+
+	it("a single location returns itself", function()
+		local one = loc(20, 1000, 1000)
+		assert.equal(one, D.nearest(one, here(1, 0, 0), resolve))
+		assert.equal(one, D.nearest(one, here(nil), resolve))
+		assert.equal(one, D.nearest(one, here(2, 0, 0), resolve, canPlace))
+		local lost = loc(99, 1, 1)
+		assert.equal(lost, D.nearest(lost, here(1, 0, 0), resolve))
 	end)
 end)
 
@@ -381,6 +487,47 @@ describe("Directions.advance", function()
 		assert.equal(route, D.advance(route, goal, entry, {}, here(1, 0, 0), resolve, canPlace))
 		-- Without the predicate it gives way to the step, as before.
 		assert.equal(1, D.advance(route, goal, entry, {}, here(1, 0, 0), resolve).target.index)
+	end)
+
+	it("re-picks the nearest location of a list at when the player changes inst", function()
+		local list = { named("East", 10, 5000, 5000), named("West", 20, 5000, 5000) }
+		local entry = entryOf({ { index = 1, at = list, label = "Train" } })
+		local route = { goalId = "g1", target = { index = 1, at = list[1] },
+			leg = D.plan({ index = 1, at = list[1] }, "East"), reached = {} }
+		-- Still on inst 1: the same route.
+		assert.equal(route, D.advance(route, goal, entry, {}, here(1, 100, 100), resolve))
+		-- On inst 2: the West location, with a fresh leg.
+		local nextRoute = D.advance(route, goal, entry, {}, here(2, 100, 100), resolve)
+		assert.equal(1, nextRoute.target.index)
+		assert.equal(list[2], nextRoute.target.at)
+		assert.equal("West", nextRoute.leg[1].text)
+		assert.equal(list[2], nextRoute.leg[1].at)
+		assert.same({}, nextRoute.reached)
+		-- The next tick on inst 2 keeps the re-picked route.
+		assert.equal(nextRoute, D.advance(nextRoute, goal, entry, {}, here(2, 100, 100), resolve))
+	end)
+
+	it("arrived at another location of the list: never guides to a second location of that step", function()
+		local list = { named("A", 10, 5000, 5000), named("B", 20, 1000, 1000) }
+		local route = { goalId = "g1", target = { index = 1, at = list[1] },
+			leg = D.plan({ index = 1, at = list[1] }, "A"), reached = {} }
+		-- With another step open, the route moves to it.
+		local entry = entryOf({
+			{ index = 1, at = list },
+			{ index = 2, at = loc(20, 9000, 9000), label = "Next" },
+		})
+		local moved = D.advance(route, goal, entry, {}, here(2, 100, 100), resolve)
+		assert.equal(2, moved.target.index)
+		assert.equal("Next", moved.leg[1].text)
+		-- With no other step, the route ends.
+		local alone = entryOf({ { index = 1, at = list } })
+		assert.is_nil(D.advance(route, goal, alone, {}, here(2, 100, 100), resolve))
+		-- The location the player stands at is on a refused map, so it is never the nearest.
+		local refusedHere = { named("A", 10, 9000, 9000), named("B", 11, 1000, 1000) }
+		local guided = { goalId = "g1", target = { index = 1, at = refusedHere[1] },
+			leg = D.plan({ index = 1, at = refusedHere[1] }, "A"), reached = {} }
+		local refusedEntry = entryOf({ { index = 1, at = refusedHere } })
+		assert.is_nil(D.advance(guided, goal, refusedEntry, {}, here(1, 100, 100), resolve, canPlace))
 	end)
 end)
 
@@ -950,6 +1097,28 @@ describe("DirectionsAdapter", function()
 			assert.equal(1, route.target.index)
 			assert.equal("Boss", route.leg[1].text)
 			assert.equal(1, env.rerenders)
+		end)
+
+		it("start marks the nearest location of a list at and moves the marker when it changes", function()
+			local ns, _, game, env = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			installTomTom(game)
+			installGoal(ns, "g1", {
+				{ at = { named("Far", 10, 9000, 9000), named("Near", 11, 2000, 2000), named("Away", 20, 5000, 5000) },
+					label = "Learn" },
+			})
+			assert.equal(11, A.nearest(ns.Goals.Store.get("g1").goal.steps[1].at).map)
+			assert.is_true(A.start("g1"))
+			assert.equal(11, game.waypoint.uiMapID)
+			assert.equal("Near", A.active().leg[1].text)
+			assert.equal("Go: Near", game.tomtom.added[1].title)
+			game.player = { x = 0, y = 0, inst = 2 }
+			A.tick()
+			assert.equal(20, game.waypoint.uiMapID)
+			assert.equal("Away", A.active().leg[1].text)
+			assert.equal(1, A.active().target.index)
+			assert.equal(2, env.rerenders)
 		end)
 
 		it("start guides to the requested step", function()
@@ -1592,6 +1761,22 @@ describe("DirectionsAdapter", function()
 			assert.is_nil(A.active())
 		end)
 
+		it("showAll adds one TomTom waypoint per location of a list at", function()
+			local ns, _, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			installTomTom(game)
+			installGoal(ns, "g1", {
+				{ at = { named("North trainer", 10, 1000, 1000), loc(20, 3000, 4000) }, label = "Learn" },
+			})
+			assert.equal(2, A.showAll("g1"))
+			assert.equal(2, #game.tomtom.added)
+			assert.equal("North trainer", game.tomtom.added[1].title)
+			assert.equal(10, game.tomtom.added[1][1])
+			assert.equal("Learn", game.tomtom.added[2].title)
+			assert.equal(20, game.tomtom.added[2][1])
+			assert.equal(0.4, game.tomtom.added[2][3])
+		end)
+
 		it("showAll adds nothing without TomTom", function()
 			local ns, _, game = adapterHarness()
 			local A = ns.Goals.DirectionsAdapter
@@ -1657,6 +1842,22 @@ describe("Directions with a leveling goal's current route entry", function()
 		assert.equal(16, moved.target.index)
 		assert.equal("Vendor", moved.leg[1].text)
 		assert.is_nil(D.advance(moved, goal, levelingEntry(nil), {}, here(1, 10, 10), resolve))
+	end)
+
+	it("a route entry with a list at is picked by its nearest location", function()
+		local list = {
+			named("Thrallmar trainer", 20, 100, 100),
+			named("Far trainer", 10, 9000, 9000),
+			named("Near trainer", 11, 2000, 2000),
+		}
+		local entry = levelingEntry({ index = 14, at = list, label = "Entry label" })
+		local t = D.pickTarget(goal, entry, {}, here(1, 0, 0), resolve, nil)
+		assert.equal(14, t.index)
+		assert.equal(list[3], t.at)
+		assert.equal("Near trainer", D.labelFor(goal, entry, t))
+		-- A nearest location with no label: the entry's label.
+		local plain = levelingEntry({ index = 14, at = { loc(20, 100, 100), loc(11, 2000, 2000) }, label = "Entry label" })
+		assert.equal("Entry label", D.labelFor(goal, plain, D.pickTarget(goal, plain, {}, here(1, 0, 0), resolve, nil)))
 	end)
 end)
 

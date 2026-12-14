@@ -107,6 +107,23 @@ describe("waypoint.evaluate", function()
 		assert.equal(0, #adapter.asked)
 	end)
 
+	it("done while the player stands at either location of a list at", function()
+		local ns = harness()
+		assert(loadfile("goals/directions.lua"))("TiW", ns)
+		local D = ns.Goals.Directions
+		-- Map id = inst; x and y scale down by 10 to yards.
+		local function resolve(at) return { inst = at.map, x = at.x / 10, y = at.y / 10 } end
+		local here
+		ns.Goals.DirectionsAdapter = { arrivedNow = function(at) return D.arrived(at, here, resolve) end }
+		local step = { at = { { map = 10, x = 1000, y = 1000 }, { map = 20, x = 5000, y = 5000 } } }
+		here = { point = { inst = 10, x = 100, y = 100 } }
+		assert.is_true(evaluator(ns).evaluate({}, nil, step).done)
+		here = { point = { inst = 20, x = 500, y = 500 } }
+		assert.is_true(evaluator(ns).evaluate({}, nil, step).done)
+		here = { point = { inst = 10, x = 500, y = 500 } }
+		assert.is_false(evaluator(ns).evaluate({}, nil, step).done)
+	end)
+
 	it("stale without the adapter", function()
 		local ns = harness()
 		assert.is_nil(ns.Goals.DirectionsAdapter)

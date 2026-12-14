@@ -107,6 +107,12 @@ function Adapter.arrivedNow(at)
 	return Directions.arrived(at, Adapter.here(), Adapter.resolve)
 end
 
+-- The one location of `at` to show and guide to, where the player stands now (nil when
+-- the client can mark none of them).
+function Adapter.nearest(at)
+	return Directions.nearest(at, Adapter.here(), Directions.memoize(Adapter.resolve), Adapter.canPlace)
+end
+
 -- The `at` text for the spot the player stands on, ready to paste into a goal. Inside
 -- an instance map, x and y would name a spot of the instance map, and an entrance
 -- location needs the spot outside: there it prints only `enter`.
@@ -312,7 +318,8 @@ function Adapter.tick()
 	end
 end
 
--- One TomTom waypoint for each open step with a location. 0 without TomTom.
+-- One TomTom waypoint for each location of each open step: Show all is for seeing every
+-- spot. A location's title is its own label, else the step's. 0 without TomTom.
 -- They are plain extra waypoints: not the arrow, and nothing tracks them for stop.
 function Adapter.showAll(goalId)
 	local tt = tomtom()
@@ -321,11 +328,14 @@ function Adapter.showAll(goalId)
 	if not goal then return 0 end
 	local count = 0
 	for _, target in ipairs(Directions.openTargets(goal, entry, unsupported)) do
-		tt:AddWaypoint(target.at.map, target.at.x / COORD_SCALE, target.at.y / COORD_SCALE, {
-			title = ns.Goals.Links.plain(Directions.labelFor(goal, entry, target)), from = TOMTOM_SOURCE,
-			persistent = false, silent = true, crazy = false,
-		})
-		count = count + 1
+		local title = Directions.labelFor(goal, entry, target)
+		for _, location in ipairs(Directions.locations(target.at)) do
+			tt:AddWaypoint(location.map, location.x / COORD_SCALE, location.y / COORD_SCALE, {
+				title = ns.Goals.Links.plain(location.label or title), from = TOMTOM_SOURCE,
+				persistent = false, silent = true, crazy = false,
+			})
+			count = count + 1
+		end
 	end
 	return count
 end

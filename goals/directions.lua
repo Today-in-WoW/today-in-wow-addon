@@ -12,7 +12,10 @@ ns = ns or {}
 --   canPlace = function(at) -> boolean      (optional: false when the client refuses a user
 --             waypoint on the map of `at`. Target choice skips those locations; nil means
 --             every location can be placed.)
---   target  = { index = <step index|nil>, at = <at> }   (index nil: goal-level at)
+--   at      = a location { map, x, y, enter?, label? }, or a list of locations
+--   target  = { index = <step index|nil>, at = <location> }   (index nil: goal-level at).
+--             A target that pickTarget returns or a route holds has one location: the
+--             nearest of its `at` (Directions.nearest). openTargets keeps the raw `at`.
 --   route   = { goalId, target, leg, reached }   (leg is the list Directions.plan returns)
 --   reached = { [stepIndex] = true, at = true }   the locations this route has arrived at
 --             (`at` is the goal-level location). Target choice skips them, even when
@@ -44,12 +47,51 @@ function Directions.memoize(resolve)
 	end
 end
 
+-- The locations of an `at`: a list as it is, a single location as a list of one.
+-- A location has string keys; a list has only the integer keys 1..n.
+function Directions.locations(at)
+	if at[1] == nil then return { at } end
+	return at
+end
+
+-- Straight-line yards from the player to a location, or nil when it is not on the
+-- player's inst (or either point is unknown).
+local function yardsTo(location, here, resolve)
+	local point, mine = resolve(location), here.point
+	if not (point and mine and point.inst == mine.inst) then return nil end
+	local dx, dy = point.x - mine.x, point.y - mine.y
+	return math.sqrt(dx * dx + dy * dy)
+end
+
+-- The one location of `at` to guide to. Drop the locations canPlace refuses (when it is
+-- given); of the rest, the closest on the player's inst, else the first in list order
+-- (authors list their preference first). nil when every location was dropped.
+function Directions.nearest(at, here, resolve, canPlace)
+	local first, best, bestYards
+	for _, location in ipairs(Directions.locations(at)) do
+		if canPlace == nil or canPlace(location) then
+			first = first or location
+			local yards = yardsTo(location, here, resolve)
+			if yards and (not best or yards < bestYards) then
+				best, bestYards = location, yards
+			end
+		end
+	end
+	return best or first
+end
+
+local function arrivedAt(location, here, resolve)
+	if location.enter then return here.instance == location.enter end
+	local yards = yardsTo(location, here, resolve)
+	return yards ~= nil and yards <= Directions.ARRIVE_YARDS
+end
+
+-- True when the player has arrived at any location of `at`.
 function Directions.arrived(at, here, resolve)
-	if at.enter then return here.instance == at.enter end
-	local target, mine = resolve(at), here.point
-	if not (target and mine and target.inst == mine.inst) then return false end
-	local dx, dy = target.x - mine.x, target.y - mine.y
-	return math.sqrt(dx * dx + dy * dy) <= Directions.ARRIVE_YARDS
+	for _, location in ipairs(Directions.locations(at)) do
+		if arrivedAt(location, here, resolve) then return true end
+	end
+	return false
 end
 
 function Directions.openTargets(_, entry, unsupported)
@@ -71,14 +113,11 @@ function Directions.openTargets(_, entry, unsupported)
 	return targets
 end
 
--- Rank key: same-inst targets by straight-line distance, then every other
--- target (other inst, or a point that is missing) in step order.
-local function rank(target, here, resolve)
-	local point, mine = resolve(target.at), here.point
-	if point and mine and point.inst == mine.inst then
-		local dx, dy = point.x - mine.x, point.y - mine.y
-		return 1, math.sqrt(dx * dx + dy * dy)
-	end
+-- Rank key: same-inst locations by straight-line distance, then every other
+-- location (other inst, or a point that is missing) in step order.
+local function rank(location, here, resolve)
+	local yards = yardsTo(location, here, resolve)
+	if yards then return 1, yards end
 	return 2, 0
 end
 
@@ -88,59 +127,60 @@ local function reachedKey(target)
 	return target.index or GOAL_KEY
 end
 
-local function placeable(at, canPlace)
-	return canPlace == nil or canPlace(at)
-end
-
--- The open targets whose location this route has not reached and the client can mark.
-local function unreachedTargets(goal, entry, unsupported, reached, canPlace)
+-- The open targets whose location this route has not reached and the client can mark,
+-- each as { target = <open target, raw at>, at = <its nearest location> }.
+local function unreachedTargets(goal, entry, unsupported, here, resolve, reached, canPlace)
 	local targets = {}
 	for _, target in ipairs(Directions.openTargets(goal, entry, unsupported)) do
-		if not (reached and reached[reachedKey(target)]) and placeable(target.at, canPlace) then
-			targets[#targets + 1] = target
+		if not (reached and reached[reachedKey(target)]) then
+			local location = Directions.nearest(target.at, here, resolve, canPlace)
+			if location then targets[#targets + 1] = { target = target, at = location } end
 		end
 	end
 	return targets
 end
 
 -- `reached` and `canPlace` are optional: the locations to skip and the locations the
--- client cannot mark (see the header).
+-- client cannot mark (see the header). Arrival reads the whole `at`: a step is reached
+-- at any of its locations.
 function Directions.pickTarget(goal, entry, unsupported, here, resolve, stepIndex, reached, canPlace)
 	resolve = Directions.memoize(resolve)
-	local open = unreachedTargets(goal, entry, unsupported, reached, canPlace)
+	local open = unreachedTargets(goal, entry, unsupported, here, resolve, reached, canPlace)
 	if stepIndex then
-		for _, target in ipairs(open) do
-			if target.index == stepIndex then
-				if Directions.arrived(target.at, here, resolve) then return nil end
-				return target
+		for _, item in ipairs(open) do
+			if item.target.index == stepIndex then
+				if Directions.arrived(item.target.at, here, resolve) then return nil end
+				return { index = stepIndex, at = item.at }
 			end
 		end
 		return nil
 	end
 	if #open == 0 then
-		if entry.at and not (reached and reached[GOAL_KEY]) and placeable(entry.at, canPlace)
-			and not Directions.arrived(entry.at, here, resolve) then
-			return { at = entry.at }
+		if entry.at and not (reached and reached[GOAL_KEY]) and not Directions.arrived(entry.at, here, resolve) then
+			local location = Directions.nearest(entry.at, here, resolve, canPlace)
+			if location then return { at = location } end
 		end
 		return nil
 	end
 	local best, bestGroup, bestDistance
-	for _, target in ipairs(open) do
-		if not Directions.arrived(target.at, here, resolve) then
-			local group, distance = rank(target, here, resolve)
+	for _, item in ipairs(open) do
+		if not Directions.arrived(item.target.at, here, resolve) then
+			local group, distance = rank(item.at, here, resolve)
 			if not best or group < bestGroup or (group == bestGroup and distance < bestDistance) then
-				best, bestGroup, bestDistance = target, group, distance
+				best, bestGroup, bestDistance = item, group, distance
 			end
 		end
 	end
-	return best
+	return best and { index = best.target.index, at = best.at }
 end
 
 function Directions.plan(target, label)
 	return { { text = label, at = target.at } }
 end
 
+-- The chosen location's label when it has one, else the step, route entry or goal name.
 function Directions.labelFor(goal, entry, target)
+	if target.at and target.at.label then return target.at.label end
 	if target.index == nil then return goal.name end
 	for _, step in ipairs(entry.steps) do
 		if step.index == target.index then return step.label end
@@ -154,8 +194,8 @@ end
 -- guide to: picking again would skip it and end the route.
 local function stillOpen(target, goal, entry, unsupported, here, resolve, reached, canPlace)
 	if target.index == nil then
-		for _, open in ipairs(unreachedTargets(goal, entry, unsupported, reached, canPlace)) do
-			if not Directions.arrived(open.at, here, resolve) then return false end
+		for _, item in ipairs(unreachedTargets(goal, entry, unsupported, here, resolve, reached, canPlace)) do
+			if not Directions.arrived(item.target.at, here, resolve) then return false end
 		end
 		return true
 	end
@@ -237,21 +277,41 @@ function Directions.stepControl(step, unsupported)
 		and not Directions.isUnsupported(step.index, unsupported or {})
 end
 
+-- The raw `at` of the route's target while it is open: the open step or route entry with
+-- the target's index, or the goal-level at. nil when the target is no longer open.
+local function sourceAt(target, goal, entry, unsupported)
+	if target.index == nil then return entry.at end
+	for _, open in ipairs(Directions.openTargets(goal, entry, unsupported)) do
+		if open.index == target.index then return open.at end
+	end
+end
+
 -- Every open location whose arrival rule is met joins the route's reached set, not only
 -- the target (B10): a location the player passes through is not guided back to. A route
 -- that stays on its target but reached a new location comes back as a copy that shares
 -- the target and the leg, so a caller sees "same target" by comparing `target`.
+-- The nearest location of an open target's `at` is taken again first: when it changed
+-- (the player crossed to another inst), the route goes on with it and a fresh leg.
+-- The target counts as arrived at any location of its `at`, so a step reached at one
+-- location never sends the player to a second one.
 function Directions.advance(route, goal, entry, unsupported, here, resolve, canPlace)
 	resolve = Directions.memoize(resolve)
-	local target = route.target
 	if resultsPending(entry, unsupported) then return route end
-	local arrived = Directions.arrived(target.at, here, resolve)
+	local target, leg = route.target, route.leg
+	local source = sourceAt(target, goal, entry, unsupported)
+	local location = source and Directions.nearest(source, here, resolve, canPlace)
+	local moved = location ~= nil and location ~= target.at
+	if moved then
+		target = { index = target.index, at = location }
+		leg = Directions.plan(target, Directions.labelFor(goal, entry, target))
+	end
 	local passed = Directions.arrivedLocations(goal, entry, unsupported, here, resolve)
+	local arrived = passed[reachedKey(target)] == true or Directions.arrived(target.at, here, resolve)
 	if arrived then passed[reachedKey(target)] = true end
 	local reached, grew = merged(route.reached or {}, passed)
 	if stillOpen(target, goal, entry, unsupported, here, resolve, reached, canPlace) and not arrived then
-		if not grew then return route end
-		return { goalId = route.goalId, target = target, leg = route.leg, reached = reached }
+		if not (grew or moved) then return route end
+		return { goalId = route.goalId, target = target, leg = leg, reached = reached }
 	end
 	local nextTarget = Directions.pickTarget(goal, entry, unsupported, here, resolve, nil, reached, canPlace)
 	if not nextTarget then return nil end
