@@ -107,10 +107,11 @@ function Adapter.arrivedNow(at)
 	return Directions.arrived(at, Adapter.here(), Adapter.resolve)
 end
 
--- The one location of `at` to show and guide to, where the player stands now (nil when
--- the client can mark none of them).
+-- The closest location of `at` where the player stands now, for the step line. It does not
+-- ask canPlace: the line names a trainer even on a map without waypoints (the route that
+-- guides there filters by canPlace itself).
 function Adapter.nearest(at)
-	return Directions.nearest(at, Adapter.here(), Directions.memoize(Adapter.resolve), Adapter.canPlace)
+	return Directions.nearest(at, Adapter.here(), Directions.memoize(Adapter.resolve))
 end
 
 -- The `at` text for the spot the player stands on, ready to paste into a goal. Inside

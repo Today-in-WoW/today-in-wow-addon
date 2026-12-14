@@ -1121,6 +1121,17 @@ describe("DirectionsAdapter", function()
 			assert.equal(2, env.rerenders)
 		end)
 
+		it("nearest names the closest location even on a map that refuses a waypoint", function()
+			local ns, _, game = adapterHarness()
+			local A = ns.Goals.DirectionsAdapter
+			game.player = { x = 0, y = 0, inst = 1 }
+			game.unsettable[11] = true
+			local at = { named("Far", 10, 9000, 9000), named("Near", 11, 2000, 2000) }
+			assert.equal("Near", A.nearest(at).label)
+			game.unsettable[10] = true
+			assert.equal("Near", A.nearest(at).label)
+		end)
+
 		it("start guides to the requested step", function()
 			local ns, _, game = adapterHarness()
 			local A = ns.Goals.DirectionsAdapter
