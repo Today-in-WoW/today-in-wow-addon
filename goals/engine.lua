@@ -45,8 +45,7 @@ local levelers = {}             -- leveling refs of the ACTIVE leveling goals
 local levelingViews = {}        -- goal id -> view model of the last plan
 -- Events that change a plan input: skill and maximum skill, a learned recipe (also
 -- SPELLS_CHANGED, which tells that the spellbook moved), the bags and the bank (the
--- `item` evaluator's list), the character level (an entry's needsLevel), and a zone
--- change (the step line names the closest of an entry's trainers, by where the player is).
+-- `item` evaluator's list), and the character level (an entry's needsLevel).
 -- Event facts: SKILL_LINES_CHANGED (SkillInfoDocumentation, fdid 4637242),
 -- LEARNED_SPELL_IN_SKILL_LINE and SPELLS_CHANGED (SpellBookDocumentation, fdid 4637245),
 -- NEW_RECIPE_LEARNED (TradeSkillUIDocumentation, fdid 4637267), PLAYER_LEVEL_UP
@@ -54,8 +53,15 @@ local levelingViews = {}        -- goal id -> view model of the last plan
 local LEVELING_EVENTS = {
 	"SKILL_LINES_CHANGED", "LEARNED_SPELL_IN_SKILL_LINE", "NEW_RECIPE_LEARNED", "SPELLS_CHANGED",
 	"BAG_UPDATE_DELAYED", "BANKFRAME_OPENED", "PLAYERBANKSLOTS_CHANGED", "PLAYER_LEVEL_UP",
-	"PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "ZONE_CHANGED", "ZONE_CHANGED_INDOORS",
 }
+
+-- A zone change does not change the plan, but it changes which trainer of an entry is the
+-- closest, and the presenter picks that at read time. While a leveling goal is active these
+-- events redraw the display (no re-plan): the pass renders once after the debounce.
+local ZONE_EVENTS = { "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "ZONE_CHANGED", "ZONE_CHANGED_INDOORS" }
+local zoneEventSet = {}
+for _, ev in ipairs(ZONE_EVENTS) do zoneEventSet[ev] = true end
+local zoneRedraw = false  -- a zone event arrived since the last pass, with a leveling goal active
 
 -- ---- diagnostics (/tiw engine) ---------------------------------------------
 -- The engine only ever works because an event marked something stale, so a
@@ -324,7 +330,9 @@ local function runPass()
 	pendingEvents = {}
 
 	if ns.dbg and t0 then ns.dbg(string.format("engine eval %.1fms (%d steps)", ms, n)) end
-	if changed and Engine._render then
+	local redraw = changed or zoneRedraw
+	zoneRedraw = false
+	if redraw and Engine._render then
 		Engine._render(buildViewModel())
 	end
 end
@@ -341,6 +349,7 @@ end
 -- Events NEVER evaluate — they only mark steps dirty and arm the debounce.
 -- PLAYER_ENTERING_WORLD is just "everything dirty" (one path for login).
 local function onEvent(_, event)
+	if #levelers > 0 and zoneEventSet[event] then zoneRedraw = true end
 	if event == "PLAYER_ENTERING_WORLD" then
 		markAllDirty()
 		noteEvent(event, #steps + #doneRefs + #showRefs + #levelers)
@@ -472,6 +481,10 @@ function Engine.Start()
 	-- synthetic name so /tiw engine's per-event marks still add up (Start also runs
 	-- on every activation change, not just login).
 	frame:RegisterEvent("PLAYER_ENTERING_WORLD")
+	if #levelers > 0 then
+		for _, ev in ipairs(ZONE_EVENTS) do frame:RegisterEvent(ev) end
+	end
+	zoneRedraw = false
 	markAllDirty()
 	noteEvent("(Engine.Start)", #steps + #doneRefs + #showRefs + #levelers)
 	schedulePass()

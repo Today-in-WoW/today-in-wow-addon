@@ -489,16 +489,42 @@ describe("leveling engine: when the plan runs (criterion 22)", function()
 		assert.equal(1, plans.n)
 	end)
 
-	it("a zone change runs the plan, so the step line can name the closest trainer", function()
+	it("a zone change redraws the display once, so the step line can name the closest trainer", function()
 		for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "ZONE_CHANGED", "ZONE_CHANGED_INDOORS" }) do
 			local ns, mock = harness()
+			local renders = 0
+			ns.Goals.Engine.SetRender(function() renders = renders + 1 end)
 			start(ns, mock, levelingGoal())
-			local plans = countPlans(ns)
+			local base = renders
 			mock.fireEvent(event)
-			assert.equal(0, plans.n, event)       -- the event only marks dirty
+			mock.fireEvent(event)
+			assert.equal(base, renders, event)    -- the event only arms the debounce
 			settle(ns, mock)
-			assert.equal(1, plans.n, event)
+			assert.equal(base + 1, renders, event)
+			settle(ns, mock)
+			assert.equal(base + 1, renders, event)
 		end
+	end)
+
+	it("a zone change does not run the plan for a view that did not move", function()
+		local ns, mock = harness()
+		start(ns, mock, levelingGoal())
+		local plans = countPlans(ns)
+		mock.fireEvent("ZONE_CHANGED_NEW_AREA")
+		settle(ns, mock)
+		assert.equal(0, plans.n)
+	end)
+
+	it("a zone change with no active leveling goal does not redraw", function()
+		local ns, mock = harness()
+		local renders = 0
+		ns.Goals.Engine.SetRender(function() renders = renders + 1 end)
+		ns.Goals.Store.install({ v = 1, id = "tiw:a", rev = 1, name = "a", scope = "account", steps = {} })
+		ns.Goals.Engine.Start(); mock.advance(1)
+		local base = renders
+		mock.fireEvent("ZONE_CHANGED_NEW_AREA")
+		settle(ns, mock)
+		assert.equal(base, renders)
 	end)
 
 	it("an unrelated event runs the plan zero times", function()
