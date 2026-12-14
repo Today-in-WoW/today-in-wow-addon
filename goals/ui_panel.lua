@@ -655,6 +655,9 @@ local function configLeveling(lv, y, contentW, goalId, unsupported)
 	if cur.crafts then   -- its own line, indented under the entry
 		h = h + configText(acquireLine(), cur.crafts, INDENT + 8, 0.62, 0.62, 0.62, y - h, contentW)
 	end
+	if cur.feedsText then
+		h = h + configText(acquireLine(), cur.feedsText, INDENT + 8, 0.62, 0.62, 0.62, y - h, contentW)
+	end
 	if cur.missingText then
 		h = h + configText(acquireLine(), cur.missingText, INDENT + 8, 0.8, 0.62, 0.4, y - h, contentW)
 	end

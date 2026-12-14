@@ -1321,6 +1321,46 @@ describe("leveling goal display", function()
 			assert.equal("about 1 more craft", pinned(ns).current.crafts)
 		end)
 
+		-- Linen Cloak takes a Linen Belt, so Linen Belt to 40 stays current past 40
+		-- until the bags hold the belts the cloaks use.
+		local function feedingGoal()
+			local goal = levelingGoal()
+			goal.recipes[2389].reagents = { { 2575, 1 }, { 2320, 1 } }
+			return goal
+		end
+
+		it("a craft entry past its skill says the rest is for the later entries that use its output", function()
+			local ns, mock, game = lvHarness()
+			game.rank = 40
+			start(ns, mock, feedingGoal())
+			local c = pinned(ns).current
+			assert.equal("Linen Belt to 40", c.text)
+			assert.equal("about " .. vmOf(ns).entries[2].crafts .. " more crafts", c.crafts)
+			assert.equal("skill reached: the rest is for Linen Cloak", c.feedsText)
+			local d = detail(ns)
+			assert.equal("skill reached: the rest is for Linen Cloak", d.entries[2].feedsText)
+			assert.is_nil(d.entries[3].feedsText)
+		end)
+
+		it("says nothing about later entries while the skill is below the entry's own to", function()
+			local ns, mock, game = lvHarness()
+			game.rank = 20
+			start(ns, mock, feedingGoal())
+			assert.equal("Linen Belt to 40", pinned(ns).current.text)
+			assert.is_nil(pinned(ns).current.feedsText)
+			assert.is_nil(detail(ns).entries[2].feedsText)
+		end)
+
+		it("an entry whose output the bags already cover is done and says nothing", function()
+			local ns, mock, game = lvHarness()
+			game.rank = 40
+			mock.bags[0] = { { itemID = 2575, stackCount = 200 } }
+			start(ns, mock, feedingGoal())
+			local c = pinned(ns).current
+			assert.equal("Linen Cloak to 75", c.text)
+			assert.is_nil(c.feedsText)
+		end)
+
 		it("a rank entry reads Learn <rank> <profession>, with no craft count", function()
 			local ns, mock, game = lvHarness()
 			game.rank, game.max = 75, 75

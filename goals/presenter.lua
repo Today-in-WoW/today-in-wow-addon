@@ -384,6 +384,18 @@ local function craftsText(e)
 	return "about " .. n .. (n == 1 and " more craft" or " more crafts")
 end
 
+-- A craft entry stays current past its own `to` while later entries need its output
+-- (Bolt of Woolen Cloth to 80, at 80, still making bolts for Woolen Cape). Say so, or
+-- the step reads as stuck.
+local function feedsText(e, skill)
+	if e.type ~= "craft" or not (e.feeds and #e.feeds > 0) then return nil end
+	if type(skill) ~= "number" or type(e.to) ~= "number" or skill < e.to then return nil end
+	if type(e.crafts) ~= "number" or e.crafts <= 0 then return nil end
+	local names = {}
+	for _, spell in ipairs(e.feeds) do names[#names + 1] = spellName(spell) or ("spell " .. tostring(spell)) end
+	return "skill reached: the rest is for " .. table.concat(names, ", ")
+end
+
 local function missingText(prefix, missing)
 	if not missing or #missing == 0 then return nil end
 	local parts = {}
@@ -422,7 +434,7 @@ function Presenter.levelingPinned(vm)
 	for _, e in ipairs(vm.entries) do
 		if e.index == vm.current then
 			local text, label = entryText(e)
-			out.current = { text = text, label = label, crafts = craftsText(e),
+			out.current = { text = text, label = label, crafts = craftsText(e), feedsText = feedsText(e, vm.skill),
 			                missingText = missingText("missing: ", e.missing),
 			                needsLevel = e.needsLevel, levelText = levelText(e) }
 			break
@@ -447,6 +459,7 @@ function Presenter.levelingDetail(vm)
 		out.entries[#out.entries + 1] = { index = e.index, mark = MARK[e.state] or " ",
 			text = text, label = label, note = e.note,
 			crafts = e.state == "current" and craftsText(e) or nil,
+			feedsText = e.state == "current" and feedsText(e, vm.skill) or nil,
 			missingText = missingText("missing in bags: ", e.missing),
 			needsLevel = e.needsLevel, levelText = levelText(e) }
 	end

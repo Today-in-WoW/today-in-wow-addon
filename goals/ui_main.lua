@@ -1015,6 +1015,7 @@ local function levelingRowSpecs(lv)
 		if e.crafts then right[#right + 1] = e.crafts end
 		if e.levelText then right[#right + 1] = e.levelText end
 		local sub = {}
+		if e.feedsText then sub[#sub + 1] = e.feedsText end
 		if e.missingText then sub[#sub + 1] = "|cffffbd42" .. e.missingText .. "|r" end
 		if e.note and e.note ~= "" then sub[#sub + 1] = "note: " .. e.note end
 		specs[#specs + 1] = {

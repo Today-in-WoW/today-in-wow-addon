@@ -180,11 +180,42 @@ local function unreadableView(goal, message, char, complete)
 	}
 end
 
+-- route index -> the recipe spells of the later craft entries, not done, that use that
+-- entry's output. The plan counts their use in the entry's crafts: a reagent comes from
+-- the nearest earlier craft entry that makes it. So a craft entry past its own `to` that
+-- still has crafts is making output for these entries.
+local function feedsOf(goal, plan)
+	local recipes = ns.Goals.LevelingPlan.normalizeRecipes(goal.recipes or {})
+	local feeds, crafted = {}, {}   -- crafted: the visible craft entries so far, in route order
+	for _, planned in ipairs(plan.entries) do
+		local e = goal.route[planned.index]
+		if e.type == "craft" then
+			local spell = tonumber(e.spell)
+			if planned.state ~= "done" then
+				for _, reagent in ipairs(recipes[spell].reagents) do
+					for k = #crafted, 1, -1 do
+						local p = crafted[k]
+						if recipes[tonumber(goal.route[p].spell)].out == reagent[1] then
+							local list = feeds[p] or {}
+							feeds[p] = list
+							if list[#list] ~= spell then list[#list + 1] = spell end
+							break
+						end
+					end
+				end
+			end
+			crafted[#crafted + 1] = planned.index
+		end
+	end
+	return feeds
+end
+
 -- The plan joined with the route entries it is about. `missing` sits on the current
 -- entry only; `vendor` is true for an item the goal lists as sold by a vendor.
 local function planView(goal, plan, char, complete)
 	local vendor = {}
 	for _, item in ipairs(goal.vendor or {}) do vendor[tonumber(item)] = true end
+	local feeds = feedsOf(goal, plan)
 	local entries = {}
 	for _, planned in ipairs(plan.entries) do
 		local routeEntry = goal.route[planned.index]
@@ -194,6 +225,7 @@ local function planView(goal, plan, char, complete)
 			note = routeEntry.note, label = routeEntry.label, item = routeEntry.item,
 			to = routeEntry.to, cap = routeEntry.cap,   -- craft: skill it runs to; rank: skill cap it trains
 			at = routeEntry.at,                         -- the spot Directions guides to while the entry is current
+			feeds = feeds[planned.index],               -- craft: later entries that use its output (feedsOf)
 		}
 		if planned.index == plan.current then entry.missing = plan.missing end
 		entries[#entries + 1] = entry
