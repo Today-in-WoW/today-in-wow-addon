@@ -382,6 +382,59 @@ describe("at", function()
 			rejects(withAt(nil, at), "step 1 at enter must be a positive integer")
 		end
 	end)
+
+	it("treats a table with both [1] and a string key as a location", function()
+		local at = copy(AT)
+		at[1] = copy(AT)
+		rejects(withAt(nil, at), "step 1 at has an unknown key '1'")
+	end)
+
+	it("rejects a list with a gap as an unknown key", function()
+		rejects(withAt(nil, { [1] = copy(AT), [3] = copy(AT) }), "step 1 at has an unknown key '3'")
+	end)
+
+	it("rejects a list of non-tables", function()
+		rejects(withAt({ 118, 5380, 8710 }, nil), "goal at[1] must be a table")
+	end)
+
+	it("exposes the list cap", function()
+		assert.equal(16, loadCodec().MAX_AT_LOCATIONS)
+	end)
+
+	it("round-trips a list of 16 locations and rejects 17", function()
+		local Codec = loadCodec()
+		local list = {}
+		for i = 1, 16 do list[i] = copy(AT) end
+		local g = withAt(nil, list)
+		assert.same(g, (Codec.decode(assert(Codec.encode(g)))))
+		list[17] = copy(AT)
+		rejects(withAt(nil, list), "step 1 at must hold 1 to 16 locations")
+	end)
+
+	it("names the list item in a location error", function()
+		local bad = copy(AT)
+		bad.x = 10001
+		rejects(withAt(nil, { copy(AT), bad }), "step 1 at[2] x must be an integer from 0 to 10000")
+	end)
+
+	it("counts a label in characters, not bytes", function()
+		local Codec = loadCodec()
+		local ok120 = copy(AT)
+		ok120.label = string.rep("\195\169", 120)       -- 120 x "é": 240 bytes
+		local g = withAt(nil, ok120)
+		assert.same(g, (Codec.decode(assert(Codec.encode(g)))))
+		local long = copy(AT)
+		long.label = string.rep("\195\169", 121)
+		rejects(withAt(nil, long), "step 1 at label must be a non-empty string of at most 120 characters")
+	end)
+
+	it("rejects an empty or non-string label", function()
+		for _, bad in ipairs({ "", 5, true }) do
+			local at = copy(AT)
+			at.label = bad
+			rejects(withAt(nil, at), "step 1 at label must be a non-empty string of at most 120 characters")
+		end
+	end)
 end)
 
 describe("goal codec §8 guardrails", function()

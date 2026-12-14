@@ -116,38 +116,12 @@ local function checkDate(d)
 	return true
 end
 
-local AT_KEYS = { map = true, x = true, y = true, enter = true }
+local AT_KEYS = { map = true, x = true, y = true, enter = true, label = true }
+Codec.MAX_AT_LOCATIONS = 16                     -- locations in one `at` list
 local AT_MAX_COORD = 10000
 
 local function isInt(v)
 	return type(v) == "number" and v == math.floor(v) and v < math.huge and v > -math.huge
-end
-
--- Optional location of a goal or step: { map, x, y, enter? }. `where` is "goal"
--- or "step <i>". x and y are map coordinates in hundredths of a percent (0..10000). Strict keys.
--- Same messages as the backend's _validate_at (shared vectors).
-local function checkAt(at, where)
-	if type(at) ~= "table" then return nil, where .. " at must be a table" end
-	for k in pairs(at) do
-		if not AT_KEYS[k] then
-			return nil, where .. " at has an unknown key '" .. tostring(k) .. "'"
-		end
-	end
-	for _, k in ipairs({ "map", "x", "y" }) do
-		if at[k] == nil then return nil, where .. " at is missing '" .. k .. "'" end
-	end
-	if not isInt(at.map) or at.map <= 0 then
-		return nil, where .. " at map must be a positive integer"
-	end
-	for _, k in ipairs({ "x", "y" }) do
-		if not isInt(at[k]) or at[k] < 0 or at[k] > AT_MAX_COORD then
-			return nil, where .. " at " .. k .. " must be an integer from 0 to " .. AT_MAX_COORD
-		end
-	end
-	if at.enter ~= nil and (not isInt(at.enter) or at.enter <= 0) then
-		return nil, where .. " at enter must be a positive integer"
-	end
-	return true
 end
 
 -- ---------------------------------------------------------------------------
@@ -186,6 +160,68 @@ end
 
 local function isEmptyTable(t)
 	return type(t) == "table" and next(t) == nil
+end
+
+-- One location: { map, x, y, enter?, label? }. `prefix` is "<where> at" or "<where> at[<k>]".
+-- x and y are map coordinates in hundredths of a percent (0..10000). Strict keys.
+-- Same messages as the backend's _validate_location (shared vectors).
+local function checkLocation(at, prefix)
+	if type(at) ~= "table" then return nil, prefix .. " must be a table" end
+	for k in pairs(at) do
+		if not AT_KEYS[k] then
+			return nil, prefix .. " has an unknown key '" .. tostring(k) .. "'"
+		end
+	end
+	for _, k in ipairs({ "map", "x", "y" }) do
+		if at[k] == nil then return nil, prefix .. " is missing '" .. k .. "'" end
+	end
+	if not isInt(at.map) or at.map <= 0 then
+		return nil, prefix .. " map must be a positive integer"
+	end
+	for _, k in ipairs({ "x", "y" }) do
+		if not isInt(at[k]) or at[k] < 0 or at[k] > AT_MAX_COORD then
+			return nil, prefix .. " " .. k .. " must be an integer from 0 to " .. AT_MAX_COORD
+		end
+	end
+	if at.enter ~= nil and (not isInt(at.enter) or at.enter <= 0) then
+		return nil, prefix .. " enter must be a positive integer"
+	end
+	if at.label ~= nil and (type(at.label) ~= "string" or at.label == "" or charCount(at.label) > MAX_LABEL) then
+		return nil, prefix .. " label must be a non-empty string of at most " .. MAX_LABEL .. " characters"
+	end
+	return true
+end
+
+-- Optional place of a goal, step or route entry: one location, or a list of 1 to
+-- MAX_AT_LOCATIONS locations. A table with any string key is a location (an empty table too, so it
+-- reports the missing 'map'); one with only other keys is a list. `where` is "goal", "step <i>"
+-- or "route[<i>]".
+local function checkAt(at, where)
+	if type(at) ~= "table" then return nil, where .. " at must be a table" end
+	local isLocation = next(at) == nil
+	for k in pairs(at) do
+		if type(k) == "string" then isLocation = true; break end
+	end
+	if isLocation then return checkLocation(at, where .. " at") end
+	-- A list holds exactly the keys 1..n. Any other key is stray (a gap shows up as one past n).
+	local n = 0
+	for _ in pairs(at) do n = n + 1 end
+	local stray = {}
+	for k in pairs(at) do
+		if not (isInt(k) and k >= 1 and k <= n) then stray[#stray + 1] = tostring(k) end
+	end
+	if #stray > 0 then
+		table.sort(stray)
+		return nil, where .. " at has an unknown key '" .. stray[1] .. "'"
+	end
+	if #at < 1 or #at > Codec.MAX_AT_LOCATIONS then
+		return nil, where .. " at must hold 1 to " .. Codec.MAX_AT_LOCATIONS .. " locations"
+	end
+	for k = 1, #at do
+		local ok, err = checkLocation(at[k], where .. " at[" .. k .. "]")
+		if not ok then return nil, err end
+	end
+	return true
 end
 
 local function checkLevelingEntry(i, entry)
