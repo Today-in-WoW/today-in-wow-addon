@@ -1662,6 +1662,81 @@ describe("leveling goal display", function()
 			assert.equal("Trainer (Stormwind)", ns.Goals.Presenter.goalEntryFor({}, ID).routeAt.label)
 		end)
 
+		describe("an entry whose `at` is a list of named locations", function()
+			local SNANG = { map = 1454, x = 3800, y = 3600, label = "Snang (Orgrimmar)" }
+			local VICTOR = { map = 1458, x = 5600, y = 6300, label = "Victor Ward (Undercity)" }
+			local AT = { SNANG, VICTOR }
+
+			-- The rank entry (route index 1) is current while the cap is not reached.
+			local function listGoal(entryLabel, at)
+				local goal = levelingGoal()
+				goal.route[1].at = at or AT
+				goal.route[1].label = entryLabel
+				return goal
+			end
+
+			-- The adapter stub returns `pick(at)`; nil leaves ns.Goals.DirectionsAdapter unset.
+			local function listHarness(goal, pick)
+				local ns, mock, game = lvHarness()
+				local dirs = assert(loadfile("goals/directions.lua"))
+				dirs("TiW", ns)
+				game.rank, game.max = 20, 20
+				if pick then
+					ns.Goals.DirectionsAdapter = { nearest = function(at) return pick(at) end }
+				end
+				start(ns, mock, goal)
+				assert.equal(1, vmOf(ns).current)
+				return ns
+			end
+
+			it("the current rank line carries the label of the closest location", function()
+				local ns = listHarness(listGoal(), function() return VICTOR end)
+				assert.equal("Learn Apprentice Tailoring", pinned(ns).current.text)
+				assert.equal("Victor Ward (Undercity)", pinned(ns).current.label)
+				ns = listHarness(listGoal(), function() return SNANG end)
+				assert.equal("Snang (Orgrimmar)", pinned(ns).current.label)
+			end)
+
+			it("hands the adapter the entry's raw list", function()
+				local seen
+				local ns = listHarness(listGoal(), function(at) seen = at; return SNANG end)
+				pinned(ns)
+				assert.equal(AT, seen)
+			end)
+
+			it("with no directions adapter the label is the first location's", function()
+				local ns = listHarness(listGoal(), nil)
+				assert.is_nil(ns.Goals.DirectionsAdapter)
+				assert.equal("Snang (Orgrimmar)", pinned(ns).current.label)
+				assert.equal("Snang (Orgrimmar)", detail(ns).entries[1].label)
+			end)
+
+			it("the location's label wins over the entry label", function()
+				local ns = listHarness(listGoal("Any trainer"), function() return VICTOR end)
+				assert.equal("Victor Ward (Undercity)", pinned(ns).current.label)
+			end)
+
+			it("a chosen location with no label shows the entry label", function()
+				local bare = { map = 1458, x = 5600, y = 6300 }
+				local ns = listHarness(listGoal("Any trainer", { SNANG, bare }), function() return bare end)
+				assert.equal("Any trainer", pinned(ns).current.label)
+			end)
+
+			it("a single labelled location shows its label too", function()
+				local one = { map = 1454, x = 3800, y = 3600, label = "Snang (Orgrimmar)" }
+				local ns = listHarness(listGoal("Any trainer", one), function(at) return at end)
+				assert.equal("Snang (Orgrimmar)", pinned(ns).current.label)
+			end)
+
+			it("routeAt carries the raw list and the chosen label", function()
+				local ns = listHarness(listGoal(), function() return VICTOR end)
+				local routeAt = ns.Goals.Presenter.goalEntryFor({}, ID).routeAt
+				assert.equal(1, routeAt.index)
+				assert.equal(AT, routeAt.at)
+				assert.equal("Victor Ward (Undercity)", routeAt.label)
+			end)
+		end)
+
 		it("routeAt is nil when the current entry has no spot", function()
 			local ns, mock = lvHarness()
 			local goal = levelingGoal()

@@ -489,6 +489,18 @@ describe("leveling engine: when the plan runs (criterion 22)", function()
 		assert.equal(1, plans.n)
 	end)
 
+	it("a zone change runs the plan, so the step line can name the closest trainer", function()
+		for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "ZONE_CHANGED", "ZONE_CHANGED_INDOORS" }) do
+			local ns, mock = harness()
+			start(ns, mock, levelingGoal())
+			local plans = countPlans(ns)
+			mock.fireEvent(event)
+			assert.equal(0, plans.n, event)       -- the event only marks dirty
+			settle(ns, mock)
+			assert.equal(1, plans.n, event)
+		end
+	end)
+
 	it("an unrelated event runs the plan zero times", function()
 		local ns, mock = harness()
 		start(ns, mock, levelingGoal())

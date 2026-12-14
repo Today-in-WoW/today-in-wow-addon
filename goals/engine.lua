@@ -45,7 +45,8 @@ local levelers = {}             -- leveling refs of the ACTIVE leveling goals
 local levelingViews = {}        -- goal id -> view model of the last plan
 -- Events that change a plan input: skill and maximum skill, a learned recipe (also
 -- SPELLS_CHANGED, which tells that the spellbook moved), the bags and the bank (the
--- `item` evaluator's list), and the character level (an entry's needsLevel).
+-- `item` evaluator's list), the character level (an entry's needsLevel), and a zone
+-- change (the step line names the closest of an entry's trainers, by where the player is).
 -- Event facts: SKILL_LINES_CHANGED (SkillInfoDocumentation, fdid 4637242),
 -- LEARNED_SPELL_IN_SKILL_LINE and SPELLS_CHANGED (SpellBookDocumentation, fdid 4637245),
 -- NEW_RECIPE_LEARNED (TradeSkillUIDocumentation, fdid 4637267), PLAYER_LEVEL_UP
@@ -53,6 +54,7 @@ local levelingViews = {}        -- goal id -> view model of the last plan
 local LEVELING_EVENTS = {
 	"SKILL_LINES_CHANGED", "LEARNED_SPELL_IN_SKILL_LINE", "NEW_RECIPE_LEARNED", "SPELLS_CHANGED",
 	"BAG_UPDATE_DELAYED", "BANKFRAME_OPENED", "PLAYERBANKSLOTS_CHANGED", "PLAYER_LEVEL_UP",
+	"PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "ZONE_CHANGED", "ZONE_CHANGED_INDOORS",
 }
 
 -- ---- diagnostics (/tiw engine) ---------------------------------------------

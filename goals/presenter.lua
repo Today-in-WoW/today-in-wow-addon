@@ -358,13 +358,30 @@ local function levelingHeader(vm)
 	return { name = rec and rec.goal.name or vm.goalId, skill = vm.skill, target = vm.target }
 end
 
+-- The label of the entry's closest location (a trainer per city). The adapter picks by the
+-- player's position; without the map API (no adapter) the first location stands for it.
+-- nil when the entry has no `at`, or the chosen location has no label.
+local function locationLabel(e)
+	if type(e.at) ~= "table" then return nil end
+	local Adapter = ns.Goals.DirectionsAdapter
+	local location
+	if Adapter and Adapter.nearest then
+		location = Adapter.nearest(e.at)
+	else
+		local Directions = ns.Goals.Directions
+		location = Directions and Directions.locations(e.at)[1]
+	end
+	local label = location and location.label
+	return (type(label) == "string" and label ~= "") and label or nil
+end
+
 -- The entry's line, generated from the client's names, and the author's label beside it
 -- (a trainer: "Learn Journeyman Tailoring  Sellandus (Stormwind)"):
 --   rank  → "Learn Journeyman Tailoring"   craft → "Linen Belt to 40"   learn → "Learn Silk Hood"
 -- Returns text, label. When the generated name is not available (no rank name, an
 -- uncached spell) a non-empty label becomes the text, and there is no second label.
 local function entryText(e)
-	local label = (type(e.label) == "string" and e.label ~= "") and e.label or nil
+	local label = locationLabel(e) or ((type(e.label) == "string" and e.label ~= "") and e.label or nil)
 	local name = spellName(e.spell)
 	if e.type == "rank" then
 		local rank = spellRank(e.spell)
