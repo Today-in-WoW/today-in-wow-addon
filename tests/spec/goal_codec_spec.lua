@@ -569,6 +569,39 @@ describe("goal codec v3 leveling goals", function()
 		refused(function(g) g.route[4].to = 301 end, "route[4] to must be at most the goal target (300)")
 	end)
 
+	-- The site refuses the same lengths. Without a cap, tonumber turns a huge string into inf.
+	describe("digit strings in recipes", function()
+		local D15, D16 = string.rep("1", 15), string.rep("1", 16)
+		local ZEROS = string.rep("0", 13)   -- pads a small number to the length under test
+		local FIELDS = {
+			{ "spell key", function(g, long) g.recipes[long and D16 or D15] = g.recipes["2387"] end },
+			{ "out", function(g, long) g.recipes["2387"].out = long and D16 or D15 end },
+			{ "n", function(g, long) g.recipes["2387"].n = long and D16 or D15 end },
+			{ "yellow", function(g, long) g.recipes["2387"].yellow = ZEROS .. (long and "040" or "40") end },
+			{ "grey", function(g, long) g.recipes["2387"].grey = ZEROS .. (long and "080" or "80") end },
+			{ "reagent item", function(g, long) g.recipes["2387"].reagents = { { long and D16 or D15, 1 } } end },
+			{ "reagent count", function(g, long) g.recipes["2387"].reagents = { { 2996, long and D16 or D15 } } end },
+		}
+		for _, field in ipairs(FIELDS) do
+			local name, set = field[1], field[2]
+			it("accepts 15 digits in " .. name, function()
+				local goal = levelingGoal()
+				set(goal, false)
+				assert.is_true(loadCodec().validateGoal(goal))
+			end)
+			it("refuses 16 digits in " .. name, function()
+				refused(function(g) set(g, true) end, "leveling goal recipes are malformed")
+			end)
+		end
+
+		it("does not count the minus sign as a digit", function()
+			local goal = levelingGoal()
+			goal.recipes["2387"].out = "-" .. D15
+			assert.is_true(loadCodec().validateGoal(goal))
+			refused(function(g) g.recipes["2387"].out = "-" .. D16 end, "leveling goal recipes are malformed")
+		end)
+	end)
+
 	it("accepts skill numbers at the bound", function()
 		local Codec = loadCodec()
 		local g = levelingGoal()
