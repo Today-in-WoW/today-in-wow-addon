@@ -882,14 +882,23 @@ local function newCharRow(parent)
 	return fr
 end
 
+-- Marker + colored status of a Presenter.goalChars row. As in Matrix.cellText, a goal in
+-- progress with a number of its own (a profession skill) shows it: 143 / 300.
+local function charStatusText(c)
+	local st = CHAR_STATUS[c.state] or CHAR_STATUS.todo
+	local marker = CHAR_MARK[c.state] or "|cff808080\226\128\148|r "
+	local text = st[1]
+	if c.state == "partial" and c.progress and c.max then text = c.progress .. " / " .. c.max end
+	return marker .. "|c" .. hex(st[2]) .. text .. "|r"
+end
+Main.charStatusText = charStatusText   -- exposed for the specs
+
 local function configCharRow(fr, c, y, width)
 	local r, g, b = classRGB(c.class)
 	fr.name:SetText(c.name); fr.name:SetTextColor(r, g, b)
 	fr.realm:SetText(c.realm or ""); fr.realm:SetTextColor(0.5, 0.5, 0.5)
 
-	local st = CHAR_STATUS[c.state] or CHAR_STATUS.todo
-	local marker = CHAR_MARK[c.state] or "|cff808080\226\128\148|r "
-	fr.status:SetText(marker .. "|c" .. hex(st[2]) .. st[1] .. "|r")
+	fr.status:SetText(charStatusText(c))
 
 	fr:ClearAllPoints()
 	fr:SetPoint("TOPLEFT", 0, y)
@@ -1029,6 +1038,7 @@ local function levelingRowSpecs(lv)
 	end
 	return specs
 end
+Main.levelingRowSpecs = levelingRowSpecs   -- exposed for the specs
 
 -- Lay the leveling rows into the detail scroll child from y; returns the new y. The current
 -- row is reported to the Craft button, which places itself over it in screen units, clipped to

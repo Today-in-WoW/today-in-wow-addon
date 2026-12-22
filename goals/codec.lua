@@ -297,9 +297,16 @@ local function checkLevelingRoute(route, target)
 	return true
 end
 
+-- A longer digit string is refused on both sides: tonumber rounds it here and turns a huge
+-- one into inf, while the site's Python keeps it exact or raises.
+local MAX_DIGITS = 15
+
 -- A number, or a string of digits (JSON keys and ids arrive as strings).
 local function numeric(v)
-	if type(v) == "string" then return v:match("^%-?%d+$") ~= nil end
+	if type(v) == "string" then
+		local digits = v:match("^%-?(%d+)$")
+		return digits ~= nil and #digits <= MAX_DIGITS
+	end
 	return isInt(v)
 end
 
@@ -485,23 +492,18 @@ function Codec.decode(str)
 	return goal
 end
 
--- A valid leveling goal is installed with numeric recipe keys and ids (they arrive
--- as strings from JSON). Everything that accepts a goal goes through here.
-local function installRecipes(goal, recipes)
-	if recipes then goal.recipes = recipes end
-end
-
 -- The full shape contract for a goal table, independent of transport: shape +
 -- the step cap. Exported because the site→addon payload (goals/sync.lua) carries
 -- goal tables as literal Lua rather than encoded strings, and must enforce the
 -- SAME rules the import box does — one contract, not two.
--- A valid leveling goal comes out with `recipes` in numeric-key form.
+-- A valid leveling goal comes out with `recipes` in numeric-key form (JSON keys and
+-- ids arrive as strings).
 -- true, or nil, err.
 function Codec.validateGoal(goal)
 	local ok, recipes = checkShape(goal)
 	if not ok then return nil, recipes end
 	if #goal.steps > Codec.MAX_STEPS then return nil, "goal has too many steps" end
-	installRecipes(goal, recipes)
+	if recipes then goal.recipes = recipes end
 	return true
 end
 
@@ -541,7 +543,7 @@ function Codec.decodeBundle(str)
 	local sok, recipesByMember = checkBundleShape(bundle)
 	if not sok then return nil, recipesByMember end
 	for i, member in ipairs(bundle.goals) do
-		installRecipes(member, recipesByMember[i] or nil)
+		if recipesByMember[i] then member.recipes = recipesByMember[i] end
 	end
 
 	return bundle
