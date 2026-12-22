@@ -1155,6 +1155,41 @@ describe("Presenter.matrix — skill progress of a goal with no steps", function
 		assert.equal(300, cell.max)
 	end)
 
+	-- The detail panel's character rows: the same numbers as the matrix cells above.
+	local function statusText(ns, c)
+		assert(loadfile("goals/ui_main.lua"))("TiW", ns)
+		return ns.Goals.UIMain.charStatusText(c)
+	end
+
+	it("goalChars gives the current character its live skill: 143 / 300", function()
+		local ns = harness()
+		ns.Goals.Store.install(gLeveling())
+		liveSkill(143, 150)
+		local me = ns.Goals.Presenter.goalChars({}, "g:lvl")[1]
+		assert.is_true(me.current)
+		assert.equal("partial", me.state)
+		assert.equal(143, me.progress)
+		assert.equal(300, me.max)
+		assert.truthy(statusText(ns, me):find("143 / 300", 1, true))
+	end)
+
+	it("goalChars gives an offline character its recorded skill: 143 / 300", function()
+		local ns = harness()
+		ns.Goals.Store.install(gLeveling())
+		seedSkill(ns, "Aaa-Realm", { [TAILORING] = { rank = 143, max = 150 } })
+		local alt = ns.Goals.Presenter.goalChars({}, "g:lvl")[2]
+		assert.equal("Aaa-Realm", alt.key)
+		assert.equal("partial", alt.state)
+		assert.truthy(statusText(ns, alt):find("143 / 300", 1, true))
+	end)
+
+	it("a goalChars row without a number of its own keeps the state's words", function()
+		local ns = harness()
+		assert.truthy(statusText(ns, { state = "partial", done = 1, total = 3 }):find("In Progress", 1, true))
+		assert.truthy(statusText(ns, { state = "todo", progress = 0, max = 300 }):find("Not Started", 1, true))
+		assert.truthy(statusText(ns, { state = "done", progress = 300, max = 300 }):find("Done", 1, true))
+	end)
+
 	it("a goal with real steps keeps its step-count cell", function()
 		local ns = harness()
 		local g = gCrests()
@@ -1265,6 +1300,13 @@ describe("leveling goal display", function()
 	local function vmOf(ns) return ns.Goals.Engine.levelingView(ID) end
 	local function pinned(ns) return ns.Goals.Presenter.levelingPinned(vmOf(ns)) end
 	local function detail(ns) return ns.Goals.Presenter.levelingDetail(vmOf(ns)) end
+	-- The text of each row the detail panel (goals/ui_main.lua) lays out for a leveling entry.
+	local function detailRowTexts(ns, leveling)
+		assert(loadfile("goals/ui_main.lua"))("TiW", ns)
+		local texts = {}
+		for i, spec in ipairs(ns.Goals.UIMain.levelingRowSpecs(leveling)) do texts[i] = spec.text end
+		return texts
+	end
 
 	after_each(function()
 		_G.TiWDB = nil
@@ -1776,6 +1818,7 @@ describe("leveling goal display", function()
 			local g = ns.Goals.Presenter.library({}).pinned[1]
 			assert.is_true(g.leveling.notPlanned)
 			assert.is_true(g.leveling.inactive)
+			assert.same({ "Turn this goal on to see its route." }, detailRowTexts(ns, g.leveling))
 		end)
 
 		it("an active goal waiting for its first plan is not marked inactive", function()
@@ -1783,6 +1826,8 @@ describe("leveling goal display", function()
 			assert.equal("installed", ns.Goals.Store.install(levelingGoal()))
 			ns.Goals.Store.setPinned(ID, true)
 			assert.is_false(ns.Goals.Presenter.pinned({}).goals[1].leveling.inactive)
+			assert.same({ "Planning the route..." },
+				detailRowTexts(ns, ns.Goals.Presenter.library({}).pinned[1].leveling))
 		end)
 
 		it("an edited route never shows the old route while its new plan is pending", function()

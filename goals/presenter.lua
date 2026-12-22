@@ -758,7 +758,8 @@ end
 
 -- Per-goal character progress for the detail panel (the matrix narrowed to ONE
 -- goal): every character this goal is assigned to, current first then id-sorted,
--- each carrying { key, name, realm, class, current, state, done, total }. class
+-- each carrying { key, name, realm, class, current, state, done, total, progress, max }
+-- (progress / max as in a matrix cell: nil when the goal has no number of its own). class
 -- (token, e.g. "MAGE") drives the class-color of the name — live UnitClass for
 -- the current character, substrate meta.class for alts. Account-scope goals
 -- broadcast the one account-wide answer to every column (same rule as matrix).
@@ -770,9 +771,9 @@ function Presenter.goalChars(flatVM, goalId)
 	local goal, st = rec.goal, rec.state
 	local current = currentKey()
 	local byId = groupByGoal(flatVM)
-	local goalDone = goalLevelDone(goal)
-	local currentCell = allHidden(byId[goalId]) and { state = "inactive" }
-		or aggregate(effectiveResults(goalId, byId[goalId]), currentEligible(goal), goalDone)
+	local goalDone, doneResult = goalLevelDone(goal)
+	local currentCell = allHidden(byId[goalId]) and { state = "inactive" } or withDoneProgress(goal, aggregate(
+		effectiveResults(goalId, byId[goalId]), currentEligible(goal), goalDone), doneResult)
 
 	-- Assigned columns: current first (when assigned), then id-sorted others —
 	-- known substrate characters plus any explicitly-assigned-but-unseen alt.
@@ -827,6 +828,7 @@ function Presenter.goalChars(flatVM, goalId)
 			key = key, name = key:match("^[^-]+") or key, realm = key:match("%-(.+)$"),
 			class = class, current = (key == current),
 			state = cell.state, done = cell.done, total = cell.total,
+			progress = cell.progress, max = cell.max,
 		}
 	end
 	return out
